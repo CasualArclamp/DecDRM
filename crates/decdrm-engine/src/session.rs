@@ -28,6 +28,7 @@ use decdrm_core::rx::{
     DiversityReceiver, MscConfig, MscFrame, PdsAxis, Receiver, ReceiverConfig, ReceiverEvent, RxState, RxStatus,
     SdcBlock, Visuals,
 };
+use crate::mdi_out::MdiCapture;
 use decdrm_mdi::MdiFrame;
 use decdrm_data::datagroup::DataGroup;
 use decdrm_data::{AppDomain, DataDecoder, DataEvent, DataServiceConfig, UserApplication};
@@ -46,6 +47,8 @@ pub enum SessionEvent {
     Data { short_id: u8, event: DataEvent },
     /// The service list or its descriptions changed.
     ServicesChanged,
+    /// The received multiplex frame as MDI (see [`Session::capture_mdi`]).
+    Mdi(Box<MdiFrame>),
 }
 
 /// Multiplex frames decoded, judged by the CRCs of their contents: the frames of
@@ -306,6 +309,8 @@ pub struct Session {
     /// `samples_in` when the last multiplex frame was decoded.
     last_msc_at: Option<u64>,
     last_channel: Option<decdrm_core::fac::ChannelParams>,
+    /// See [`Session::capture_mdi`].
+    mdi_out: Option<MdiCapture>,
 }
 
 /// Diversity reception shows the combined cells of the last multiplex frame for this
@@ -345,6 +350,7 @@ impl Session {
             samples_in: 0,
             last_msc_at: None,
             last_channel: None,
+            mdi_out: None,
         }
     }
 
@@ -452,6 +458,9 @@ impl Session {
         self.evs.clear();
         self.text = None;
         self.last_channel = None;
+        if let Some(c) = self.mdi_out.as_mut() {
+            c.reset();
+        }
     }
 
     /// Seconds of 48 kHz input processed.
@@ -488,6 +497,15 @@ impl Session {
             out.push(SessionEvent::Audio(PcmFrame { sample_rate, channels, samples, concealed: false }));
         }
         out
+    }
+
+    /// Give out every multiplex frame received as MDI too ([`SessionEvent::Mdi`]): what
+    /// a content server would send a modulator (TS 102 820). MDI and RSCI input is
+    /// passed on as it came.
+    pub fn capture_mdi(&mut self, on: bool) {
+        if on != self.mdi_out.is_some() {
+            self.mdi_out = on.then(MdiCapture::default);
+        }
     }
 
     /// Smooth the SBR band of the decoded audio (HE-AAC and xHE-AAC with SBR; other audio
@@ -548,6 +566,9 @@ impl Session {
             m.update(f, fac.as_ref().map(Option::is_some));
         }
         let mut out = self.handle(0, events);
+        if self.mdi_out.is_some() {
+            out.push(SessionEvent::Mdi(Box::new(f.clone())));
+        }
         let Some(mux) = self.ens.multiplex() else { return out };
         let hierarchical = self.ens.channel().is_some_and(|c| c.msc_mode.is_hierarchical());
         let mut logical: Vec<Option<LogicalFrame>> = vec![None; mux.streams.len()];
@@ -597,11 +618,17 @@ impl Session {
                 })),
                 ReceiverEvent::Fac(fac) => {
                     self.log_channel_change(&fac, t, &mut out);
+                    if let Some(c) = self.mdi_out.as_mut() {
+                        c.fac(&fac);
+                    }
                     let changes = self.ens.update_fac(&fac);
                     self.apply_changes(changes, t, &mut out);
                 }
                 ReceiverEvent::FacError => {}
                 ReceiverEvent::Sdc(b) => {
+                    if let Some(c) = self.mdi_out.as_mut() {
+                        c.sdc(&b);
+                    }
                     if b.crc_ok {
                         let changes = self.ens.update_sdc(&b.data);
                         self.apply_changes(changes, t, &mut out);
@@ -748,6 +775,14 @@ impl Session {
     fn on_msc(&mut self, frame: &MscFrame, out: &mut Vec<SessionEvent>) {
         let Some(mux) = self.ens.multiplex() else { return };
         let logical: Vec<Option<LogicalFrame>> = demultiplex(frame, mux);
+        // Not while the interleaver fills: the content is garbage then.
+        if frame.complete
+            && let Some(c) = self.mdi_out.as_mut()
+            && let Some(mode) = self.rx.status(0).mode.or(self.rx.status(1).mode)
+            && let Some(f) = c.frame(frame.index, mode, mux, &logical)
+        {
+            out.push(SessionEvent::Mdi(Box::new(f)));
+        }
         self.on_logical(&logical, frame.complete, out);
     }
 

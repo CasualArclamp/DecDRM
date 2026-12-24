@@ -10,6 +10,7 @@ pub mod history;
 pub mod journaline;
 pub mod kiwi_list;
 pub mod log;
+pub mod logo;
 pub mod meter;
 pub mod plots;
 pub mod schedule;

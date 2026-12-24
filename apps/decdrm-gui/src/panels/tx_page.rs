@@ -715,6 +715,15 @@ fn output_card(ui: &mut Ui, tx: &TxSession, pal: &Palette) {
                 ui.add(egui::Label::new(RichText::new(f.display().to_string()).monospace()).wrap());
                 ui.end_row();
             }
+            if let Some(m) = &s.mdi_output {
+                value(ui, "MDI (UDP)", format!("{}, {} frames", m.destination, m.frames));
+                ui.end_row();
+                if let Some(e) = &m.error {
+                    ui.label(RichText::new("MDI error").weak());
+                    ui.add(egui::Label::new(RichText::new(format!("{e} ({} frames not sent)", m.failed)).color(pal.error)).wrap());
+                    ui.end_row();
+                }
+            }
             let clipped = RichText::new(s.clipped_samples.to_string()).monospace();
             ui.label(RichText::new("Clipped").weak());
             ui.label(if s.clipped_samples > 0 { clipped.color(pal.error) } else { clipped })

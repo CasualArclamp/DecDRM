@@ -20,6 +20,7 @@ use crate::config::{AppKind, StationConfig};
 use crate::data::JournalineWatch;
 use crate::error::{Result, StationError};
 use crate::fac::FacScheduler;
+use crate::mdi_output::MdiOutput;
 use crate::output::DeviceSink;
 use crate::plan::{FRAME_SECONDS, MultiplexPlan, StreamContent};
 use crate::sdc::{SdcScheduler, entities};
@@ -36,7 +37,7 @@ use decdrm_io::FileWriter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Status of a running station, for user interfaces (see [`Station::status`]).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,6 +71,8 @@ pub struct StationStatus {
     pub services: Vec<ServiceStatus>,
     /// A modulator (`[mdi]`): the MDI input and what was transmitted of it.
     pub mdi: Option<crate::modulator::ModulatorStatus>,
+    /// The MDI output (`[output] mdi`), if any.
+    pub mdi_output: Option<crate::mdi_output::MdiOutputStatus>,
 }
 
 /// Status of one service.
@@ -210,6 +213,7 @@ pub struct Station {
     output: OutputStage,
     file: Option<FileWriter>,
     device: Option<DeviceSink>,
+    mdi_output: Option<MdiOutput>,
     /// (Short Id, chain) of every audio service.
     audio: Vec<(usize, AudioChain)>,
     data: Vec<DataStream>,
@@ -286,8 +290,7 @@ impl Station {
             for r in apps {
                 let service = &cfg.services[r.service];
                 let app = service.applications().nth(r.index).expect("valid application index");
-                let scope = if app.kind == AppKind::Epg { cfg.epg_scope(r.service) } else { service.id };
-                let (source, watch) = crate::data::build_source(&cfg, app, scope).map_err(|message| StationError::Data {
+                let (source, watch) = crate::data::build_source(&cfg, app, r.service).map_err(|message| StationError::Data {
                     what: format!("{} of {}", app.kind, names[r.service]),
                     message,
                 })?;
@@ -332,6 +335,7 @@ impl Station {
 
         // The outputs last, so that a configuration error leaves no empty file behind.
         let channels = output.channels();
+        let mdi_output = MdiOutput::open(&cfg.output)?;
         let file = crate::output::open_file(&cfg, channels)?;
         let device = DeviceSink::open(&cfg.output, channels)?;
 
@@ -352,6 +356,7 @@ impl Station {
             output,
             file,
             device,
+            mdi_output,
             audio,
             data,
             journaline,
@@ -502,15 +507,37 @@ impl Station {
             None
         };
         let fac = self.fac.next_fac();
-        if self.capture_mdi {
+        if self.capture_mdi || self.mdi_output.is_some() {
             let sent = self.tx.fac_for_next_frame(&fac);
             let dlfc = self.status.frames as u32;
-            self.last_mdi =
-                Some(crate::mdi::frame(&self.plan, dlfc, &sent, sdc.as_deref(), self.tx.sdc_capacity_bytes(), &frames));
+            let frame = crate::mdi::frame(&self.plan, dlfc, &sent, sdc.as_deref(), self.tx.sdc_capacity_bytes(), &frames);
+            if let Some(out) = self.mdi_output.as_mut() {
+                self.log.extend(out.send(&frame));
+            }
+            self.last_mdi = self.capture_mdi.then_some(frame);
         }
         self.baseband.clear();
         self.tx.transmit_frame_into(&fac, &msc, sdc.as_deref(), &mut self.baseband)?;
+        self.pace();
         self.emit()
+    }
+
+    /// With an MDI output and no sound card, wait until the frame just sent has lasted
+    /// 400 ms: a modulator takes the frames in real time.
+    fn pace(&mut self) {
+        if self.device.is_some() {
+            return;
+        }
+        let Some(out) = self.mdi_output.as_mut() else { return };
+        let until = Instant::now() + out.wait();
+        // In short steps, so that a stop does not wait for the frame's end.
+        while !self.stop.is_stopped() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
     }
 
     /// A modulator's frame: the MDI frame for this position, a filler, or — before the
@@ -656,6 +683,7 @@ impl Station {
         st.device = self.device.as_ref().map(|d| d.name().to_string());
         st.device_underruns = self.device.as_ref().map_or(0, DeviceSink::underruns);
         st.device_buffer_ms = self.device.as_ref().map(|d| d.queued().as_secs_f64() * 1000.0);
+        st.mdi_output = self.mdi_output.as_ref().map(|m| m.status.clone());
         st.sdc_blocks = self.sdc.blocks;
         st.sdc_bytes_used = self.sdc.last_used;
         st.time_sent = self.sdc.last_time.as_ref().map(crate::time::format_entity);

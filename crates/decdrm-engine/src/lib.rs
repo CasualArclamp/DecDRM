@@ -11,6 +11,7 @@ pub mod afs;
 pub mod audio_out;
 pub mod data_store;
 pub mod logger;
+mod mdi_out;
 pub mod session;
 pub mod snapshot;
 pub mod source;
@@ -23,11 +24,12 @@ pub use logger::{LogConfig, LogFormat};
 pub use session::{MscStats, Session, SessionEvent};
 pub use snapshot::{
     AppView, AudioCodingView, AudioSpectrum, AudioStatus, BroadcastTime, DiversityView, InputStatus, METRICS_INTERVAL_S,
-    MdiStatus, MetricsSample, RECENT_METRICS, RecordingStatus, RemoteControlStatus, ServiceView, Snapshot,
+    MdiRecordingStatus, MdiStatus, MetricsSample, RECENT_METRICS, RecordingStatus, RemoteControlStatus, ServiceView, Snapshot,
 };
 pub use source::{Input, InputSpec, MdiSpec, Source, SourceInfo};
 
 use anyhow::Result;
+use mdi_out::MdiRecorder;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -59,6 +61,9 @@ pub struct EngineConfig {
     /// Record the decoded audio to this WAV/FLAC file from the start (see
     /// [`Command::StartRecording`]).
     pub record_audio: Option<std::path::PathBuf>,
+    /// Record the received multiplex as MDI to this file from the start (see
+    /// [`Command::StartMdiRecording`]).
+    pub record_mdi: Option<std::path::PathBuf>,
     /// Directory for slideshow images, websites, EPG and raw data.
     pub data_dir: Option<std::path::PathBuf>,
     /// Reception log (metrics rows as CSV or JSON Lines, events in JSON Lines).
@@ -85,6 +90,7 @@ impl Default for EngineConfig {
             output_device: None,
             volume: 1.0,
             record_audio: None,
+            record_mdi: None,
             data_dir: None,
             log: None,
             publish_interval: Duration::from_millis(100),
@@ -120,6 +126,14 @@ pub enum Command {
     StartRecording(std::path::PathBuf),
     /// End the recording, completing its file.
     StopRecording,
+    /// Record the received multiplex as MDI (TS 102 820) to this file, ending such a
+    /// recording in progress: every service, as decoded, in a small file that this
+    /// engine and the modulator of `decdrm_station` read again. `.af`: AF packets one
+    /// after the other; `.rsA`…: Dream's file framing; `.pcap`: a network capture.
+    /// [`Snapshot::mdi_recording`] shows it.
+    StartMdiRecording(std::path::PathBuf),
+    /// End the MDI recording, completing its file.
+    StopMdiRecording,
     /// The RF monitor: play the receiver's input instead of the decoded audio (`true`),
     /// or the decoded audio again — to hear the signal itself. The input plays as it
     /// comes in: I/Q with I on the left and Q on the right, a mono signal on both sides
@@ -263,6 +277,7 @@ fn worker(
         let _ = ev_tx.send(EngineEvent::Log(line.clone()));
         snap.push_log(line);
     };
+    let mut mdi_rec: Option<MdiRecorder> = None;
 
     let mut snap = Snapshot::default();
     snap.input.info = info.clone();
@@ -275,6 +290,11 @@ fn worker(
     }
     if cfg.smooth_sbr {
         log("SBR band smoothing on".into(), &mut snap);
+    }
+
+    if let Some(path) = cfg.record_mdi.clone() {
+        let line = start_mdi_recording(path, &mut mdi_rec, &mut session);
+        log(line, &mut snap);
     }
 
     // Remote control: RCI commands become engine commands.
@@ -333,6 +353,9 @@ fn worker(
         for c in cmd_rx.try_iter().chain(remote_commands) {
             match c {
                 Command::Stop => {
+                    if let Some(line) = stop_mdi_recording(&mut mdi_rec, &mut session, &mut snap) {
+                        log(line, &mut snap);
+                    }
                     if let Some(line) = finish_audio(&mut audio)? {
                         log(line, &mut snap);
                     }
@@ -379,6 +402,15 @@ fn worker(
                         log(format!("recording: {e:#}"), &mut snap);
                     }
                 }
+                Command::StartMdiRecording(path) => {
+                    let line = start_mdi_recording(path, &mut mdi_rec, &mut session);
+                    log(line, &mut snap);
+                }
+                Command::StopMdiRecording => {
+                    if let Some(line) = stop_mdi_recording(&mut mdi_rec, &mut session, &mut snap) {
+                        log(line, &mut snap);
+                    }
+                }
                 Command::Tune(freq_khz) => {
                     if source.tune(freq_khz) {
                         session.new_station();
@@ -405,6 +437,9 @@ fn worker(
                 // The input ended with an error (e.g. the KiwiSDR closed the connection):
                 // publish the final state first, so the last snapshot is not up to a
                 // publish interval behind, then report it.
+                if let Some(line) = stop_mdi_recording(&mut mdi_rec, &mut session, &mut snap) {
+                    log(line, &mut snap);
+                }
                 if let Some(line) = finish_audio(&mut audio)? {
                     log(line, &mut snap);
                 }
@@ -465,13 +500,25 @@ fn worker(
                     }
                     let _ = ev_tx.send(EngineEvent::Data { short_id, event });
                 }
+                SessionEvent::Mdi(f) => {
+                    if let Some(r) = mdi_rec.as_mut()
+                        && let Err(e) = r.write(&f)
+                    {
+                        session.capture_mdi(false);
+                        log(format!("{e:#}"), &mut snap);
+                    }
+                }
                 SessionEvent::ServicesChanged => {
                     snap.services = session.service_views();
                     snap.selected_service = session.selected_service();
                 }
             }
         }
+        snap.mdi_recording = mdi_rec.as_ref().map(MdiRecorder::status);
         if ended {
+            if let Some(line) = stop_mdi_recording(&mut mdi_rec, &mut session, &mut snap) {
+                log(line, &mut snap);
+            }
             if let Some(line) = finish_audio(&mut audio)? {
                 log(line, &mut snap);
             }
@@ -503,6 +550,31 @@ fn worker(
             }
         }
     }
+}
+
+/// Record the multiplex as MDI to `path`, after ending a recording in progress; the log
+/// line says so, or why not.
+fn start_mdi_recording(path: std::path::PathBuf, rec: &mut Option<MdiRecorder>, session: &mut Session) -> String {
+    if let Some(r) = rec.as_mut() {
+        r.stop();
+    }
+    let new = MdiRecorder::create(path);
+    session.capture_mdi(new.active());
+    let status = new.status();
+    *rec = Some(new);
+    status.error.unwrap_or_else(|| format!("recording MDI to {}", status.path.display()))
+}
+
+/// End the MDI recording in progress; its final state goes to the snapshot, and the
+/// log line is returned.
+fn stop_mdi_recording(rec: &mut Option<MdiRecorder>, session: &mut Session, snap: &mut Snapshot) -> Option<String> {
+    let r = rec.as_mut().filter(|r| r.active())?;
+    r.stop();
+    session.capture_mdi(false);
+    let status = r.status();
+    let line = status.error.clone().unwrap_or_else(|| format!("MDI recording saved: {}", status.describe()));
+    snap.mdi_recording = Some(status);
+    Some(line)
 }
 
 /// Let queued audio play out and complete a recording in progress; returns the log

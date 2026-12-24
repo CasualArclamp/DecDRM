@@ -65,6 +65,10 @@ pub struct Args {
     /// timed recording.
     #[arg(long, value_name = "FILE", requires = "start")]
     pub record: Option<PathBuf>,
+    /// Record the received multiplex as MDI to this .af file from the start (with
+    /// `--start`), until *Stop MDI*, the end of the input or quitting.
+    #[arg(long, value_name = "FILE", requires = "start")]
+    pub record_mdi: Option<PathBuf>,
     /// Start with the RF monitor on (with `--start`): hear the input signal instead of
     /// the decoded audio.
     #[arg(long, requires = "start")]

@@ -44,6 +44,8 @@ pub struct MscFrame {
     /// False while the long cell interleaver is still filling after a (re)start:
     /// part of the cells were erasures, so decoded content is unreliable.
     pub complete: bool,
+    /// Position in the super frame (0, 1, 2) of the frame that completed it.
+    pub index: usize,
 }
 
 /// Plot data captured from the symbol chain (cheap to clone on demand).
@@ -594,7 +596,8 @@ impl SymbolChain {
                             let index = pos / n_mux;
                             let carriers = Arc::clone(&self.frame_carriers[index]);
                             events.push(ChainEvent::MscCells { cells: frame, index, gap, carriers, kmin: map.kmin });
-                        } else if let Some(m) = self.decode_msc(frame) {
+                        } else if let Some(mut m) = self.decode_msc(frame) {
+                            m.index = pos / n_mux;
                             events.push(ChainEvent::Msc(m));
                         }
                     }

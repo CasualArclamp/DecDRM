@@ -158,16 +158,16 @@ pub fn start_check(
     allow_device: bool,
 ) -> Result<(), String> {
     let out = &cfg.output;
-    if out.file.is_none() && out.device.is_none() {
+    if out.file.is_none() && out.device.is_none() && out.mdi.is_none() {
         return Err(
-            "the configuration has no output: set [output] file or device, or choose one above"
+            "the configuration has no output: set [output] file, device or mdi, or choose one above"
                 .into(),
         );
     }
     if out.device.is_some() && !allow_device {
         return Err("sound-card output is disabled in this run (--no-audio)".into());
     }
-    if frames.is_none() && out.device.is_none() && !inputs_finite(cfg) {
+    if frames.is_none() && out.device.is_none() && out.mdi.is_none() && !inputs_finite(cfg) {
         return Err(
             "the signal goes to a file but has no end: set a duration limit \
              (or `loop = false` on every audio input file)"
@@ -186,6 +186,9 @@ pub fn describe_output(cfg: &StationConfig, plan: &MultiplexPlan) -> String {
     }
     if let Some(d) = &o.device {
         sinks.push(format!("sound card \"{d}\""));
+    }
+    if let Some(m) = &o.mdi {
+        sinks.push(format!("MDI to UDP {m}"));
     }
     if sinks.is_empty() {
         sinks.push("no output".into());
@@ -357,6 +360,8 @@ mod tests {
             start_check(&cfg, frames_for(1.0), true).is_err(),
             "no output at all"
         );
+        cfg.output.mdi = Some("127.0.0.1:8000".into());
+        assert!(start_check(&cfg, None, false).is_ok(), "MDI output runs in real time without an end");
     }
 
     #[test]

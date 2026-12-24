@@ -1025,6 +1025,9 @@ fn app_row(ui: &mut Ui, app: &mut dyn TableLike, id: impl std::hash::Hash + std:
     ui.horizontal_wrapped(|ui| {
         if let Some(v) = combo(ui, (id, "kind"), &kind, APP_KINDS, 170.0) {
             set(app, "type", v);
+            if canon(v) != "epg" {
+                remove(app, "logo");
+            }
             if canon(v) != "journaline" {
                 FEED_KEYS.iter().for_each(|k| remove(app, k));
             }
@@ -1054,6 +1057,49 @@ fn app_row(ui: &mut Ui, app: &mut dyn TableLike, id: impl std::hash::Hash + std:
     if feeds {
         changed |= feed_settings(ui, app, id);
     }
+    if canon(&kind) == "epg" {
+        changed |= logo_editor(ui, app, id);
+    }
+    changed
+}
+
+/// The urls of an EPG's station logos (a string, or a list of strings), or `None` when
+/// the file describes a logo with a table, which the form leaves alone.
+fn get_logos(app: &dyn TableLike) -> Option<Vec<String>> {
+    let Some(item) = app.get("logo") else { return Some(Vec::new()) };
+    if let Some(s) = item.as_str() {
+        return Some(vec![s.to_string()]);
+    }
+    item.as_array()?.iter().map(|v| v.as_str().map(str::to_string)).collect()
+}
+
+/// The station logos of an EPG application: images in the service's website.
+fn logo_editor(ui: &mut Ui, app: &mut dyn TableLike, id: impl std::hash::Hash + std::fmt::Debug + Copy) -> bool {
+    let Some(logos) = get_logos(app) else {
+        ui.label(RichText::new("Station logos: set in the TOML view").weak());
+        return false;
+    };
+    let split = |t: &str| -> Vec<String> { t.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect() };
+    // The text is kept while it means the same list, so that a comma can be typed.
+    let key = egui::Id::new((id, "logo_text"));
+    let mut text = ui.data(|d| d.get_temp::<String>(key)).filter(|t| split(t) == logos).unwrap_or_else(|| logos.join(", "));
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Station logos");
+        let edit = egui::TextEdit::singleline(&mut text).desired_width(260.0).hint_text("logo-128x128.png, logo-320x240.png");
+        let help = "PNG or JPEG files in the site folder of a website application of the same service. Receivers show \
+                    them with the programme guide.";
+        if ui.add(edit).on_hover_text(help).changed() {
+            let new = split(&text);
+            if new.is_empty() {
+                remove(app, "logo");
+            } else {
+                set(app, "logo", new.iter().map(String::as_str).collect::<toml_edit::Array>());
+            }
+            changed = true;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, text));
     changed
 }
 
@@ -1390,6 +1436,32 @@ fn output(ui: &mut Ui, doc: &mut DocumentMut, ctx: &mut FormCtx) -> bool {
             set(out, "band_limit", band);
             changed = true;
         }
+        ui.end_row();
+        row_label(ui, "MDI (UDP)");
+        let mut mdi = get_str(out, "mdi").unwrap_or_default();
+        ui.horizontal(|ui| {
+            let edit = egui::TextEdit::singleline(&mut mdi).desired_width(200.0).hint_text("host:port (off when empty)");
+            let help = "Send the multiplex as MDI (ETSI TS 102 820) to a modulator over UDP: port, host:port or \
+                        interface:host:port. This goes on beside the signal output.";
+            if ui.add(edit).on_hover_text(help).changed() {
+                if mdi.trim().is_empty() {
+                    remove(out, "mdi");
+                } else {
+                    set(out, "mdi", mdi.trim());
+                }
+                changed = true;
+            }
+            let mut pft = get_bool(out, "mdi_pft").unwrap_or(false);
+            let check = ui.add_enabled(!mdi.trim().is_empty(), egui::Checkbox::new(&mut pft, "PFT with FEC"));
+            if check.on_hover_text("Fragments with Reed-Solomon protection, for networks that lose packets").changed() {
+                if pft {
+                    set(out, "mdi_pft", true);
+                } else {
+                    remove(out, "mdi_pft");
+                }
+                changed = true;
+            }
+        });
         ui.end_row();
         row_label(ui, "File (as configured)");
         let mut file = get_str(out, "file").unwrap_or_default();

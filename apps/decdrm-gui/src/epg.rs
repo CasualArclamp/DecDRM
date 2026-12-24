@@ -7,6 +7,10 @@
 //! `location/time` (`time`, `duration`, and optionally `actualTime`/`actualDuration`)
 //! and `mediaDescription/shortDescription|longDescription`.
 //!
+//! Or a `serviceInformation` root: an `ensemble` with `service` elements, each with its
+//! names. `mediaDescription/multimedia` gives the logos of an ensemble, a service or a
+//! programme by file name; the pictures come with a broadcast website.
+//!
 //! Which service a guide describes: the `serviceScope` if present, else the scope id in
 //! the object's name (the receiver names objects without a ContentName the way Dream
 //! does: `YYYYMMDD` + scope id in hex + `S`/`P`/`G` + `.EHB`), else the data service
@@ -25,6 +29,27 @@ pub struct Programme {
     pub duration: u32,
     pub title: String,
     pub description: Option<String>,
+    pub logos: Vec<Logo>,
+}
+
+/// A logo (`multimedia` with a logo type or a picture's MIME type).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logo {
+    /// File name of the picture in the broadcast website, or a web address.
+    pub url: String,
+    /// Stated size in pixels.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// An ensemble or a service as a `serviceInformation` object describes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Station {
+    /// The service id (`serviceID id`), if it is a hexadecimal number.
+    pub service_id: Option<u32>,
+    /// The longest of its names.
+    pub name: Option<String>,
+    pub logos: Vec<Logo>,
 }
 
 impl Programme {
@@ -49,6 +74,22 @@ pub struct Schedule {
     /// `serviceScope id` of the schedule's scope, if any.
     pub service_scope: Option<String>,
     pub programmes: Vec<Programme>,
+    /// The ensemble (the whole multiplex) and the services of a `serviceInformation`.
+    pub ensemble: Option<Station>,
+    pub services: Vec<Station>,
+}
+
+impl Schedule {
+    /// The station description the path of open elements is in.
+    fn station_mut(&mut self, path: &[String]) -> Option<&mut Station> {
+        if path.iter().any(|p| p == "service") {
+            self.services.last_mut()
+        } else if path.iter().any(|p| p == "ensemble") {
+            self.ensemble.as_mut()
+        } else {
+            None
+        }
+    }
 }
 
 /// Builder for the programme being read.
@@ -61,6 +102,7 @@ struct ProgrammeBuilder {
     long_desc: Option<String>,
     /// (start, duration) of every `location/time`.
     times: Vec<(i64, u32)>,
+    logos: Vec<Logo>,
 }
 
 impl ProgrammeBuilder {
@@ -75,6 +117,7 @@ impl ProgrammeBuilder {
                 duration,
                 title: title.clone(),
                 description: description.clone(),
+                logos: self.logos.clone(),
             });
         }
     }
@@ -90,6 +133,19 @@ fn attribute(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
                 .ok()
                 .map(|v| v.into_owned())
         })
+}
+
+/// The logo of a `multimedia` element; `None` for other media.
+fn logo(e: &BytesStart<'_>) -> Option<Logo> {
+    let is_logo = attribute(e, b"type").is_some_and(|t| t.starts_with("logo"))
+        || attribute(e, b"mimeValue").is_some_and(|m| m.starts_with("image/"));
+    let url = attribute(e, b"url").filter(|u| !u.trim().is_empty())?;
+    let number = |name| attribute(e, name).and_then(|n| n.trim().parse().ok());
+    is_logo.then(|| Logo {
+        url: url.trim().to_string(),
+        width: number(b"width"),
+        height: number(b"height"),
+    })
 }
 
 /// Parse an EPG object's XML.
@@ -154,6 +210,24 @@ fn open(
 ) {
     match name {
         "programme" => *programme = Some(ProgrammeBuilder::default()),
+        "ensemble" => schedule.ensemble = Some(Station::default()),
+        // (A `serviceScope` or a `serviceGroup` is another element.)
+        "service" => schedule.services.push(Station::default()),
+        "serviceID" => {
+            let id = attribute(e, b"id").and_then(|id| u32::from_str_radix(id.trim(), 16).ok());
+            if let Some(s) = schedule.station_mut(path) {
+                s.service_id = s.service_id.or(id);
+            }
+        }
+        "multimedia" => {
+            let logos = match programme.as_mut() {
+                Some(p) => Some(&mut p.logos),
+                None => schedule.station_mut(path).map(|s| &mut s.logos),
+            };
+            if let Some(logos) = logos {
+                logos.extend(logo(e));
+            }
+        }
         "serviceScope" if schedule.service_scope.is_none() => {
             schedule.service_scope = attribute(e, b"id");
         }
@@ -193,8 +267,17 @@ fn close(
             }
         }
         _ => {
-            let Some(p) = programme.as_mut() else { return };
             let parent = path.last().map(String::as_str);
+            let Some(p) = programme.as_mut() else {
+                // The names come from the shortest to the longest; the longest stays.
+                if matches!(name, "shortName" | "mediumName" | "longName")
+                    && matches!(parent, Some("ensemble" | "service"))
+                    && let Some(s) = schedule.station_mut(path)
+                {
+                    s.name = text.or(s.name.take());
+                }
+                return;
+            };
             match (name, parent) {
                 ("shortName", Some("programme")) => p.short = text,
                 ("mediumName", Some("programme")) => p.medium = text,
@@ -333,6 +416,34 @@ mod tests {
         assert!(p.is_running(p.start + 60) && !p.is_running(p.end()));
     }
 
+    /// The form of CNR1's service information on 6030 kHz (GitHub issue #17).
+    #[test]
+    fn service_information_and_logos() {
+        let xml = r#"<serviceInformation originator="CNR1EPG" system="DRM"><ensemble id="1">
+            <shortName>中国之声</shortName>
+            <mediaDescription><multimedia mimeValue="image/png" url="cnr1-logo-32x32.png" type="logo_colour_square"/></mediaDescription>
+            <mediaDescription><multimedia url="cnr1-logo-320x240.png" type="logo_colour_rectangle" width="320" height="240"/></mediaDescription>
+            <mediaDescription><multimedia mimeValue="text/html" url="index.html"/></mediaDescription>
+            <service><serviceID id="3e9"/><shortName>CNR1</shortName><mediumName>CNR 1</mediumName>
+            <mediaDescription><multimedia url="one.png" type="logo_unrestricted"/></mediaDescription></service>
+            </ensemble></serviceInformation>"#;
+        let s = parse_schedule(xml).unwrap();
+        let e = s.ensemble.unwrap();
+        assert_eq!(e.name.as_deref(), Some("中国之声"));
+        let urls: Vec<_> = e.logos.iter().map(|l| (l.url.as_str(), l.height)).collect();
+        assert_eq!(urls, [("cnr1-logo-32x32.png", None), ("cnr1-logo-320x240.png", Some(240))]);
+        assert_eq!(s.services.len(), 1);
+        assert_eq!((s.services[0].service_id, s.services[0].name.as_deref()), (Some(0x3E9), Some("CNR 1")));
+        assert_eq!(s.services[0].logos[0].url, "one.png");
+        assert!(s.programmes.is_empty());
+
+        let xml = r#"<epg><schedule><programme><shortName>P</shortName>
+            <location><time time="2026-01-01T10:00:00Z"/></location>
+            <mediaDescription><multimedia url="p.png" type="logo_unrestricted"/></mediaDescription>
+            </programme></schedule></epg>"#;
+        assert_eq!(parse_schedule(xml).unwrap().programmes[0].logos[0].url, "p.png");
+    }
+
     #[test]
     fn actual_times_and_repeats() {
         let xml = r#"<epg><schedule><programme><shortName>Loop</shortName><location>
@@ -449,6 +560,74 @@ mod tests {
         // service carries the guide).
         assert_eq!(s.service_scope, None);
         assert_eq!(scope_id_from_name(&name), Some(0xD0D001), "{name}");
+    }
+
+    /// End to end: station logos of the EPG and their images in the service's website,
+    /// through the transmitter and the receiver to the picture the panels draw.
+    #[test]
+    fn station_loopback_logo() {
+        use crate::data::DataServices;
+        use decdrm_engine::{ReceiverConfig, Session, SessionEvent};
+        use decdrm_station::{Station, StationConfig};
+
+        let dir = std::env::temp_dir().join(format!("decdrm-gui-logo-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        let logo = dir.join("site").join("logo-32x32.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([200, 30, 30, 255])).save(&logo).unwrap();
+        let sent = std::fs::read(&logo).unwrap();
+        std::fs::write(dir.join("site").join("index.html"), "<p>hello</p>").unwrap();
+        let toml = r#"
+            [channel]
+            mode = "B"
+            occupancy = 3
+            msc_mode = "64-QAM"
+            interleaving = "short"
+            [output]
+            file = "logo.wav"
+            [[service]]
+            label = "Logo Radio"
+            id = 0xD0D0C1
+            [service.audio]
+            codec = "aac"
+            core_rate = 12000
+            input = { tone_hz = 1000.0 }
+            [[service.app]]
+            type = "epg"
+            bitrate = 1600
+            stream = "data"
+            logo = "logo-32x32.png"
+            [[service.app]]
+            type = "website"
+            path = "site"
+            bitrate = 2000
+            stream = "data"
+        "#;
+        let mut cfg = StationConfig::from_toml_str(toml).unwrap();
+        cfg.base_dir = Some(dir.clone());
+        let mut station = Station::new(cfg).unwrap_or_else(|e| panic!("{e}"));
+        let mut rx = Session::new(ReceiverConfig::default());
+        let mut data = DataServices::default();
+        let mut found = None;
+        for _ in 0..150 {
+            for ev in rx.push(station.transmit_frame().unwrap()) {
+                if let SessionEvent::Data { short_id, event } = ev {
+                    data.apply(short_id, &event, None);
+                }
+            }
+            found = data.station(Some(0xD0D0C1)).and_then(|(carrier, s)| {
+                let l = s.logos.first()?;
+                Some((s.name.clone(), l.width, l.height, data.picture(carrier, &l.url)?.to_vec()))
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        let _ = station.finish();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (name, width, height, picture) = found.expect("the station logo within 60 s of signal");
+        assert_eq!(name.as_deref(), Some("Logo Radio"));
+        assert_eq!((width, height), (Some(32), Some(32)));
+        assert_eq!(picture, sent);
     }
 
     #[test]

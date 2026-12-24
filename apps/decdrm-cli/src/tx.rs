@@ -18,6 +18,10 @@ pub struct TxArgs {
     /// Write the signal to this WAV/FLAC file instead of the configured outputs.
     #[arg(long, value_name = "FILE")]
     output: Option<PathBuf>,
+    /// Send the multiplex as MDI over UDP to PORT, HOST:PORT or INTERFACE:HOST:PORT, for a
+    /// modulator elsewhere (with or without the other outputs).
+    #[arg(long, value_name = "ADDRESS")]
+    mdi_output: Option<String>,
     /// Print a status line every N seconds of signal (0 = never).
     #[arg(long, default_value_t = 5.0)]
     status_every: f64,
@@ -40,6 +44,10 @@ pub fn run(a: TxArgs) -> Result<()> {
         // Relative to the current directory, not to the configuration file.
         cfg.output.file = Some(std::path::absolute(out).with_context(|| format!("output path {}", out.display()))?);
         cfg.output.device = None;
+        cfg.output.mdi = None;
+    }
+    if a.mdi_output.is_some() {
+        cfg.output.mdi = a.mdi_output.clone();
     }
     if a.channel_model.is_some() || a.snr.is_some() {
         let sim = cfg.simulate.get_or_insert_with(|| decdrm_station::SimulateSettings::new(1, None));
@@ -63,7 +71,7 @@ pub fn run(a: TxArgs) -> Result<()> {
     let frames = a.duration.map(|d| (d / 0.4).ceil() as u64);
 
     // Checked before the station creates its output file.
-    if frames.is_none() && cfg.output.device.is_none() && !cfg.inputs_finite() {
+    if frames.is_none() && cfg.output.device.is_none() && cfg.output.mdi.is_none() && !cfg.inputs_finite() {
         bail!("the signal goes to a file but has no end: give --duration SECS (or set `loop = false` on every audio input file)");
     }
     for url in cfg.services.iter().filter_map(|s| s.audio.as_ref()?.input.url.as_ref()) {
@@ -89,6 +97,9 @@ pub fn run(a: TxArgs) -> Result<()> {
     let mut station = station?;
     if let Some(dev) = &station.status().device {
         println!("sound card: {dev}");
+    }
+    if let Some(m) = &station.status().mdi_output {
+        println!("MDI output: UDP {}", m.destination);
     }
     // The inputs' log: web stream connections, titles, reconnections.
     let print_log = |station: &mut Station| station.take_log().iter().for_each(|line| println!("{line}"));
@@ -133,6 +144,10 @@ fn print_status(s: &StationStatus) {
         s.time_sent.as_ref().map(|t| format!(", time {t}")).unwrap_or_default(),
         if s.device.is_some() { format!(", {} underruns", s.device_underruns) } else { String::new() }
     );
+    if let Some(m) = &s.mdi_output {
+        let failed = if m.failed > 0 { format!(", {} not sent", m.failed) } else { String::new() };
+        println!("          MDI to {}: {} frames{failed}", m.destination, m.frames);
+    }
     if let Some(m) = &s.mdi {
         let state = if m.waiting { "waiting for MDI".to_string() } else { m.channel.clone().unwrap_or_default() };
         println!(

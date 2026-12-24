@@ -10,6 +10,7 @@
 
 use crate::Args;
 use crate::panels::epg::EpgView;
+use crate::panels::logo::LogoCache;
 use crate::kiwi_list::KiwiList;
 use crate::panels::journaline::JournalineView;
 use crate::panels::kiwi_list::KiwiPick;
@@ -97,6 +98,8 @@ pub struct DecDrmApp {
     journaline: JournalineView,
     website: WebsiteView,
     epg: EpgView,
+    /// Station and programme logos from the EPG.
+    logos: LogoCache,
     /// Images of the waterfall, fading and delay–Doppler tabs on the GPU.
     textures: PlotTextures,
     /// The Schedule tab (its files are read and downloaded on a background thread).
@@ -171,6 +174,7 @@ impl DecDrmApp {
             journaline: JournalineView::default(),
             website: WebsiteView::default(),
             epg: EpgView::default(),
+            logos: LogoCache::default(),
             textures: PlotTextures::default(),
             schedule,
             kiwi_list,
@@ -195,6 +199,9 @@ impl DecDrmApp {
             if let Some(path) = &args.record {
                 // The engine opens the file with the first audio.
                 app.rx.start_recording(std::path::absolute(path).unwrap_or_else(|_| path.clone()));
+            }
+            if let Some(path) = &args.record_mdi {
+                app.rx.start_mdi_recording(std::path::absolute(path).unwrap_or_else(|_| path.clone()));
             }
             if args.monitor {
                 app.rx.set_monitor(true);
@@ -383,9 +390,11 @@ impl DecDrmApp {
     fn side_panel(&mut self, ui: &mut Ui) {
         panels::broadcast::clock(ui, self.rx.snap.time.as_ref());
         panels::broadcast::alternative_frequencies(ui, &self.rx.snap.afs);
+        let logos = self.logos.for_services(ui.ctx(), &self.rx.data, &self.rx.snap.services);
         let clicked = panels::services::show(
             ui,
             &self.rx,
+            &logos,
             &mut self.settings.volume,
             &mut self.settings.record_dir,
             &mut self.settings.smooth_sbr_services,
@@ -431,6 +440,7 @@ impl DecDrmApp {
                     &self.rx.snap.services,
                     now,
                     broadcast.is_some(),
+                    &mut self.logos,
                 );
             }
             DataTab::Info => {
