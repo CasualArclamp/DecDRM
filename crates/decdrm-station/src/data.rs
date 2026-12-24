@@ -12,17 +12,19 @@
 //! * EPG — a schedule (TS 102 818 `epg`/`schedule`/`programme`) from inline or file
 //!   programmes, binary encoded (TS 102 371) in a directory-mode MOT carousel with
 //!   ScopeStart/ScopeEnd/ScopeId (the described service, see
-//!   [`StationConfig::epg_scope`]).
+//!   [`StationConfig::epg_scope`]); with logos also a service information object
+//!   ([`crate::logo`]).
 //! * TPEG and raw — the bytes of a file in "general data" MSC data groups of
 //!   `segment_size` bytes, cycled ([`RawSource`]); receivers capture them as they are.
 
 use crate::config::{AppKind, AppSettings, EpgFile, EpgProgramme, JournalineFile, JournalinePage, JournalineRow, StationConfig};
 use crate::feeds::{self, FeedWatch};
+use crate::logo;
 use crate::station::{FeedStatus, JournalineStatus};
 use decdrm_data::encoder::{DataUnitSource, RawSource};
 use decdrm_data::epg::{self, EpgElement, EpgValue};
 use decdrm_data::journaline::{JournalineEncoder, ListItem, MenuItem, NmlObject, PageChanges, ROOT_OBJECT_ID};
-use decdrm_data::mot::{MotEncoder, content_type};
+use decdrm_data::mot::{MotEncoder, MotHeader, content_type};
 use decdrm_data::slideshow::SlideShowFeeder;
 use decdrm_data::time::MotTime;
 use decdrm_data::{DataEncoder, DataServiceConfig, website};
@@ -54,8 +56,8 @@ fn required_path(cfg: &StationConfig, app: &AppSettings) -> Result<PathBuf, Stri
 
 /// Cheap checks of an application's content (files exist, page file and schedule
 /// parse) for [`crate::StationConfig::validate`]; the content itself is loaded by
-/// [`build_source`].
-pub(crate) fn check_content(cfg: &StationConfig, app: &AppSettings) -> Result<(), String> {
+/// [`build_source`]. `owner` is the index of the service with the application.
+pub(crate) fn check_content(cfg: &StationConfig, owner: usize, app: &AppSettings) -> Result<(), String> {
     if let Some(s) = app.segment_size
         && !(1..=MAX_SEGMENT_SIZE).contains(&s)
     {
@@ -90,8 +92,7 @@ pub(crate) fn check_content(cfg: &StationConfig, app: &AppSettings) -> Result<()
             journaline_encoder(&file, app.compress)?;
         }
         AppKind::Epg => {
-            let programmes = epg_programmes(cfg, app)?;
-            epg_object(&programmes, 0)?;
+            epg_objects(cfg, app, owner)?;
         }
         AppKind::Tpeg | AppKind::Raw => {
             let file = required_path(cfg, app)?;
@@ -105,9 +106,10 @@ pub(crate) fn check_content(cfg: &StationConfig, app: &AppSettings) -> Result<()
 }
 
 /// The carousel of one application, and for Journaline the watch that loads its page
-/// file again when it changes. `epg_scope` is the id of the service an EPG describes
-/// (its ScopeId, [`StationConfig::epg_scope`]).
-pub(crate) fn build_source(cfg: &StationConfig, app: &AppSettings, epg_scope: u32) -> Result<(Source, Option<JournalineWatch>), String> {
+/// file again when it changes. `owner` is the index of the service with the
+/// application, from which the service an EPG describes follows
+/// ([`StationConfig::epg_scope`]).
+pub(crate) fn build_source(cfg: &StationConfig, app: &AppSettings, owner: usize) -> Result<(Source, Option<JournalineWatch>), String> {
     let segment = |mot: &mut MotEncoder| -> Result<(), String> {
         if let Some(s) = app.segment_size {
             mot.set_segment_size(s).map_err(|e| e.to_string())?;
@@ -142,11 +144,11 @@ pub(crate) fn build_source(cfg: &StationConfig, app: &AppSettings, epg_scope: u3
             return Ok((Box::new(watch.carousel()), Some(watch)));
         }
         AppKind::Epg => {
-            let programmes = epg_programmes(cfg, app)?;
-            let (header, body) = epg_object(&programmes, epg_scope)?;
             let mut mot = MotEncoder::directory_mode();
             segment(&mut mot)?;
-            mot.add_object(header, body).map_err(|e| e.to_string())?;
+            for (header, body) in epg_objects(cfg, app, owner)? {
+                mot.add_object(header, body).map_err(|e| e.to_string())?;
+            }
             Box::new(mot)
         }
         AppKind::Tpeg | AppKind::Raw => {
@@ -525,8 +527,8 @@ fn epg_programmes(cfg: &StationConfig, app: &AppSettings) -> Result<Vec<(i64, Ep
         let file: EpgFile = toml::from_str(&text).map_err(|e| format!("EPG file {}: {e}", path.display()))?;
         all.extend(file.programmes);
     }
-    if all.is_empty() {
-        return Err("the EPG has no programmes (add [[...programme]] entries or a `path`)".into());
+    if all.is_empty() && app.logos.is_empty() {
+        return Err("the EPG has no programmes (add [[...programme]] entries or a `path`) and no logo".into());
     }
     let mut out = Vec::with_capacity(all.len());
     for p in all {
@@ -548,9 +550,21 @@ fn truncate_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// The MOT objects of the EPG application `app` of service `owner`: its schedule and
+/// the service information with the station's logos, each if there is one.
+fn epg_objects(cfg: &StationConfig, app: &AppSettings, owner: usize) -> Result<Vec<(MotHeader, Vec<u8>)>, String> {
+    let service = cfg.epg_service(owner);
+    let mut objects: Vec<_> = logo::service_information(cfg, app, service)?.into_iter().collect();
+    let programmes = epg_programmes(cfg, app)?;
+    if !programmes.is_empty() {
+        objects.push(epg_object(cfg, &programmes, service.id)?);
+    }
+    Ok(objects)
+}
+
 /// The programme information object (MOT header and TS 102 371 binary body) of a
 /// schedule.
-fn epg_object(programmes: &[(i64, EpgProgramme)], service_id: u32) -> Result<(decdrm_data::mot::MotHeader, Vec<u8>), String> {
+fn epg_object(cfg: &StationConfig, programmes: &[(i64, EpgProgramme)], service_id: u32) -> Result<(MotHeader, Vec<u8>), String> {
     let first = programmes.first().map(|(t, _)| *t).unwrap_or(0);
     let last = programmes.iter().map(|(t, p)| t + 60 * i64::from(p.duration_min)).max().unwrap_or(first);
     let mut schedule = EpgElement::new("schedule").attr("version", EpgValue::U16(1)).child(
@@ -578,6 +592,7 @@ fn epg_object(programmes: &[(i64, EpgProgramme)], service_id: u32) -> Result<(de
                 EpgElement::new("mediaDescription").child(EpgElement::new("shortDescription").text(truncate_chars(d, 180))),
             );
         }
+        prog = logo::add_logos(prog, &logo::resolve_logos(cfg, &p.logos)?);
         schedule = schedule.child(prog);
     }
     let root = EpgElement::new("epg").attr("system", EpgValue::Enum("DRM".into())).child(schedule);
@@ -595,7 +610,7 @@ fn epg_object(programmes: &[(i64, EpgProgramme)], service_id: u32) -> Result<(de
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::JournalineLink;
+    use crate::config::{EpgLogo, JournalineLink};
     use decdrm_data::{DataDecoder, DataEvent, UserApplication};
 
     fn page(id: u16, title: &str) -> JournalinePage {
@@ -665,7 +680,7 @@ mod tests {
         let mut app = AppSettings::new(AppKind::Website);
         app.path = Some(".".into());
         app.compress = true;
-        check_content(&cfg, &app).unwrap();
+        check_content(&cfg, 0, &app).unwrap();
         let (src, watch) = build_source(&cfg, &app, 1).unwrap();
         assert!(watch.is_none());
         let mut enc = stream_encoder(48, vec![(&app, 0, src)]).unwrap();
@@ -750,7 +765,7 @@ mod tests {
         let cfg = StationConfig::default();
         let mut app = AppSettings::new(AppKind::Journaline);
         app.feeds = vec![server.url("/news"), server.url("/sport")];
-        check_content(&cfg, &app).unwrap();
+        check_content(&cfg, 0, &app).unwrap();
         let (_, watch) = build_source(&cfg, &app, 1).unwrap();
         let mut watch = watch.expect("Journaline is watched");
         let page = |w: &JournalineWatch, id: u16| w.carousel.lock().get(id).cloned().unwrap();
@@ -789,14 +804,14 @@ mod tests {
         let bad = |f: &dyn Fn(&mut AppSettings)| {
             let mut a = app.clone();
             f(&mut a);
-            check_content(&cfg, &a).unwrap_err()
+            check_content(&cfg, 0, &a).unwrap_err()
         };
         assert!(bad(&|a| a.path = Some("pages.toml".into())).contains("not both"));
         assert!(bad(&|a| a.feeds = vec!["ftp://x/feed".into()]).contains("ftp://x/feed"));
         assert!(bad(&|a| a.feed_refresh = Some(10)).contains("below 60"));
         assert!(bad(&|a| a.feed_items = Some(0)).contains("1-50"));
         let none = AppSettings::new(AppKind::Journaline);
-        assert!(check_content(&cfg, &none).unwrap_err().contains("or `feeds`"));
+        assert!(check_content(&cfg, 0, &none).unwrap_err().contains("or `feeds`"));
     }
 
     #[test]
@@ -817,18 +832,20 @@ mod tests {
                     start: String::new(),
                     duration_min: 60,
                     description: Some("Songs".into()),
+                    logos: vec![EpgLogo::new("https://radio.example/songs.png")],
                 },
             ),
             (
                 crate::time::parse_iso8601("2026-09-29T18:00:00Z").unwrap(),
-                EpgProgramme { title: "News".into(), start: String::new(), duration_min: 30, description: None },
+                EpgProgramme { title: "News".into(), start: String::new(), duration_min: 30, description: None, logos: Vec::new() },
             ),
         ];
-        let (header, body) = epg_object(&progs, 0xD0D001).unwrap();
+        let (header, body) = epg_object(&StationConfig::default(), &progs, 0xD0D001).unwrap();
         let xml = epg::decode_to_xml(&body).unwrap();
         assert!(xml.contains("<mediumName>News</mediumName>"), "{xml}");
         assert!(xml.contains("<longName>Evening Music With A Long Name</longName>"), "{xml}");
         assert!(xml.contains(r#"duration="PT1H""#), "{xml}");
+        assert!(xml.contains(r#"url="https://radio.example/songs.png" type="logo_unrestricted"/>"#), "{xml}");
         assert_eq!(header.epg_scope_id(), Some(0xD0D001));
         // Through a packet stream and the receiver's data decoder.
         let mut mot = MotEncoder::directory_mode();

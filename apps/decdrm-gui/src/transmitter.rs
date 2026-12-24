@@ -190,6 +190,9 @@ fn run(
     if let Some(dev) = &station.status().device {
         log(format!("sound card: {dev}"));
     }
+    if let Some(m) = &station.status().mdi_output {
+        log(format!("MDI output: UDP {}", m.destination));
+    }
     let frames = snap.frames_limit;
     let mut spectrum = SpectrumAverager::new();
     let mut last_publish: Option<Instant> = None;

@@ -5,12 +5,16 @@
 //!
 //! [`EngineEvent::Data`]: decdrm_engine::EngineEvent::Data
 
-use crate::epg::{self, Programme, Schedule};
+use crate::epg::{self, Programme, Schedule, Station};
 use decdrm_data::journaline::{JournalineBrowser, ListItem};
+use decdrm_data::mot::content_type;
 use decdrm_data::slideshow::SlideShow;
 use decdrm_data::website::Website;
 use decdrm_data::{DataEvent, DataStats};
 use std::collections::BTreeMap;
+
+/// Pictures kept from EPG carousels, per service (a station sends a few logos).
+const MAX_EPG_PICTURES: usize = 64;
 
 /// Decoded content of one data service.
 #[derive(Debug, Clone, Default)]
@@ -20,7 +24,10 @@ pub struct DataService {
     pub website: Website,
     /// EPG objects by name, parsed (a newer version replaces the older one).
     pub epg: BTreeMap<String, Result<Schedule, String>>,
-    /// Other MOT objects (e.g. EPG logos).
+    /// Pictures sent as objects of the EPG itself, by name (most stations send them
+    /// with a broadcast website).
+    pub epg_pictures: BTreeMap<String, Vec<u8>>,
+    /// Other MOT objects (including those pictures).
     pub mot_objects: u64,
     /// Data units of applications that are not interpreted (TPEG, unknown).
     pub raw_units: u64,
@@ -55,7 +62,15 @@ impl DataServices {
             DataEvent::Epg { name, xml } => {
                 s.epg.insert(name.clone(), epg::parse_schedule(xml));
             }
-            DataEvent::MotObject { .. } => s.mot_objects += 1,
+            DataEvent::MotObject { header, body, .. } => {
+                s.mot_objects += 1;
+                if header.content_type == content_type::IMAGE
+                    && let Some(name) = header.content_name()
+                    && (s.epg_pictures.len() < MAX_EPG_PICTURES || s.epg_pictures.contains_key(&name))
+                {
+                    s.epg_pictures.insert(name, body.clone());
+                }
+            }
             DataEvent::Raw { .. } => s.raw_units += 1,
             DataEvent::StreamData { data, .. } => s.stream_bytes += data.len() as u64,
             DataEvent::Stats(stats) => s.stats = Some(stats.clone()),
@@ -132,6 +147,9 @@ impl DataServices {
         for (&short_id, s) in &self.services {
             for (name, schedule) in &s.epg {
                 let Ok(schedule) = schedule else { continue };
+                if schedule.programmes.is_empty() {
+                    continue; // e.g. service information
+                }
                 let from_scope = schedule
                     .service_scope
                     .as_deref()
@@ -151,6 +169,51 @@ impl DataServices {
             list.dedup();
         }
         out
+    }
+
+    /// What the service information objects say about the service `id` (24 bits), and
+    /// the data service that carried it: its own entry; else the ensemble's, which is
+    /// for every service; else the only entry there is, if its id is not a number.
+    pub fn station(&self, id: Option<u32>) -> Option<(u8, &Station)> {
+        let objects = || {
+            self.services
+                .iter()
+                .flat_map(|(&carrier, s)| s.epg.values().filter_map(move |o| Some((carrier, o.as_ref().ok()?))))
+        };
+        let useful = |s: &&Station| !s.logos.is_empty();
+        let own = || {
+            objects().find_map(|(c, o)| {
+                let same = |s: &&Station| s.service_id.is_some() && s.service_id.map(|i| i & 0xFF_FFFF) == id;
+                Some((c, o.services.iter().filter(useful).find(same)?))
+            })
+        };
+        let ensemble = || objects().find_map(|(c, o)| Some((c, o.ensemble.as_ref().filter(useful)?)));
+        let only = || {
+            objects().find_map(|(c, o)| match o.services.as_slice() {
+                [s] if s.service_id.is_none() && useful(&s) => Some((c, s)),
+                _ => None,
+            })
+        };
+        own().or_else(ensemble).or_else(only)
+    }
+
+    /// The received picture that an EPG names as `url`: a file of a broadcast website
+    /// or an object of the EPG, first of data service `carrier`, then of the others. A
+    /// complete web address is matched by its path, then by its file name.
+    pub fn picture(&self, carrier: u8, url: &str) -> Option<&[u8]> {
+        let path = url.split_once("://").map_or(url, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        if name.is_empty() {
+            return None;
+        }
+        let services = || self.services.get(&carrier).into_iter().chain(self.services.values());
+        [path, name].into_iter().find_map(|p| {
+            services().find_map(|s| {
+                let object = || s.epg_pictures.get(p).map(Vec::as_slice);
+                s.website.get(p).map(|f| f.data.as_slice()).or_else(object)
+            })
+        })
     }
 
     /// Number of EPG objects that could not be read, and the first error.
@@ -364,6 +427,51 @@ mod tests {
         let (errors, first) = d.epg_errors();
         assert_eq!(errors, 1);
         assert!(first.is_some_and(|e| e.contains("EPG XML")), "{first:?}");
+    }
+
+    #[test]
+    fn logos_find_their_station_and_picture() {
+        let mut d = DataServices::default();
+        let info = |ensemble: &str, id: &str| {
+            let logo = |url: &str| {
+                format!(r#"<mediaDescription><multimedia url="{url}" type="logo_unrestricted"/></mediaDescription>"#)
+            };
+            let ensemble = if ensemble.is_empty() { String::new() } else { logo(ensemble) };
+            format!(
+                r#"<serviceInformation><ensemble id="1">{ensemble}<service><serviceID id="{id}"/><shortName>S</shortName>{}</service></ensemble></serviceInformation>"#,
+                logo("img/own.png")
+            )
+        };
+        let epg = |xml: String| DataEvent::Epg { name: "00000000d0d001S.EHB".into(), xml };
+        d.apply(1, &epg(info("all.png", "d0d001")), None);
+        assert!(d.guides().is_empty(), "service information is not a programme guide");
+        let url = |d: &DataServices, id| d.station(id).map(|(c, s)| (c, s.logos[0].url.clone()));
+        assert_eq!(url(&d, Some(0xD0D001)), Some((1, "img/own.png".into())));
+        assert_eq!(url(&d, Some(0x123)), Some((1, "all.png".into())), "the ensemble's");
+        d.apply(1, &epg(info("", "d0d001")), None);
+        assert_eq!(url(&d, Some(0x123)), None, "another service's logo is not used");
+        d.apply(1, &epg(info("", "a name")), None);
+        assert_eq!(url(&d, Some(0x123)), Some((1, "img/own.png".into())));
+
+        let file = |path: &str, data: &[u8]| DataEvent::WebsiteFile {
+            path: path.into(),
+            mime: "image/png".into(),
+            data: data.to_vec(),
+        };
+        assert_eq!(d.picture(1, "img/own.png"), None, "not received yet");
+        d.apply(2, &file("img/own.png", b"two"), None);
+        assert_eq!(d.picture(1, "/img/own.png"), Some(&b"two"[..]), "of another service");
+        d.apply(1, &file("own.png", b"one"), None);
+        assert_eq!(d.picture(1, "own.png"), Some(&b"one"[..]));
+        assert_eq!(d.picture(1, "http://cnr.example/img/own.png?v=1"), Some(&b"two"[..]));
+        assert_eq!(d.picture(1, "https://cnr.example/other/own.png"), Some(&b"one"[..]));
+        assert_eq!(d.picture(1, "https://cnr.example"), None);
+        // A picture in the EPG's own carousel.
+        let mut header = MotHeader::new(content_type::IMAGE, content_type::IMAGE_PNG, 3);
+        header.set_content_name("epg.png");
+        d.apply(1, &DataEvent::MotObject { transport_id: 9, header, body: vec![5; 3] }, None);
+        assert_eq!(d.picture(3, "epg.png"), Some(&[5u8; 3][..]));
+        assert_eq!(d.get(1).unwrap().mot_objects, 1);
     }
 
     #[test]

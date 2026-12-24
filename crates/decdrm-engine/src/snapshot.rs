@@ -234,6 +234,29 @@ impl RecordingStatus {
     }
 }
 
+/// A recording of the received multiplex as MDI (see `Command::StartMdiRecording`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MdiRecordingStatus {
+    pub path: std::path::PathBuf,
+    /// Frames of 400 ms written, and their duration.
+    pub frames: u64,
+    pub seconds: f64,
+    /// Bytes of MDI written.
+    pub bytes: u64,
+    /// Still recording (false: stopped, or ended by `error`).
+    pub active: bool,
+    /// Why the recording ended early.
+    pub error: Option<String>,
+}
+
+impl MdiRecordingStatus {
+    /// E.g. `83.2 s of MDI (121 kB) in rec.af`.
+    pub fn describe(&self) -> String {
+        let name = self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        format!("{:.1} s of MDI ({:.0} kB) in {name}", self.seconds, self.bytes as f64 / 1000.0)
+    }
+}
+
 /// Smoothed power spectrum of the decoded audio (see `audio_out::AudioAnalyser`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioSpectrum {
@@ -290,6 +313,8 @@ pub struct Snapshot {
     /// Latest complete text message of the selected audio service.
     pub text: Option<String>,
     pub audio: AudioStatus,
+    /// The recording of the multiplex as MDI in progress, or the last one.
+    pub mdi_recording: Option<MdiRecordingStatus>,
     /// Spectrum of the decoded audio (empty while none is decoded).
     pub audio_spectrum: AudioSpectrum,
     /// Broadcast time and date from the SDC (type 8), formatted.

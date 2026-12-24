@@ -47,6 +47,8 @@ pub mod mdi;
 mod modulator;
 pub mod plan;
 mod output;
+mod logo;
+mod mdi_output;
 mod sdc;
 mod station;
 pub mod time;
@@ -55,10 +57,11 @@ pub mod webstream;
 pub use afs::{AfsMultiplexSettings, AfsOtherSettings, AfsRegionSettings, AfsScheduleSettings, AfsSettings, OtherSystem};
 pub use audio::AudioCounters;
 pub use config::{
-    AppKind, AppSettings, AudioInputSettings, AudioSettings, ChannelSettings, Codec, EpgProgramme, FacLanguage,
+    AppKind, AppSettings, AudioInputSettings, AudioSettings, ChannelSettings, Codec, EpgLogo, EpgProgramme, FacLanguage,
     JournalineFile, JournalinePage, MdiSettings, OutputSettings, Part, ProgrammeType, SampleFormat, ServiceSettings,
     SignalFormat, SimulateSettings, StationConfig, TimeSettings,
 };
+pub use mdi_output::MdiOutputStatus;
 pub use modulator::ModulatorStatus;
 pub use data::load_journaline;
 pub use error::{ConfigProblems, Result, StationError};

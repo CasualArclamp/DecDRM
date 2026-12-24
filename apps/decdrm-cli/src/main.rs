@@ -39,7 +39,8 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct RxArgs {
-    /// WAV/FLAC recording to decode (omit when using --device).
+    /// WAV/FLAC recording to decode, or an MDI/RSCI recording (.af, .rsA, .pcap, ...).
+    /// Omit when using --device.
     file: Option<PathBuf>,
     /// Sound-card input device name (or unique part of it), e.g. "CABLE Output".
     #[arg(long, conflicts_with = "file")]
@@ -102,6 +103,10 @@ struct RxArgs {
     /// audio format carries on in FILE-2.wav, …).
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
+    /// Record the received multiplex as MDI: every service as decoded, in a small file
+    /// that `decdrm rx` plays and `decdrm tx` transmits again (.af; .rsA and .pcap too).
+    #[arg(long, value_name = "FILE")]
+    record_mdi: Option<PathBuf>,
     /// Save slideshow images, websites, EPG and other data objects here.
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -198,6 +203,11 @@ fn rx(a: RxArgs) -> Result<()> {
                 None => kiwi(k)?,
             }
         }
+        // A recording of MDI/RSCI packets rather than of a signal.
+        (Some(p), _, _, None) if decdrm_engine::decdrm_mdi::file::has_recording_extension(p) => {
+            let origin = decdrm_engine::decdrm_mdi::source::MdiOrigin::File { path: p.clone(), port: None };
+            InputSpec::Mdi(decdrm_engine::MdiSpec { origin, realtime: a.realtime || a.play, rci: None })
+        }
         (Some(p), _, _, None) => InputSpec::File { path: p.clone(), realtime: a.realtime || a.play },
         (None, Some(d), _, None) => InputSpec::Device { name: Some(d.clone()), channels: None },
         (None, None, true, None) => InputSpec::Device { name: None, channels: None },
@@ -221,6 +231,7 @@ fn rx(a: RxArgs) -> Result<()> {
         output_device: a.output_device.clone(),
         volume: decdrm_engine::volume_gain(a.volume),
         record_audio: a.out.clone(),
+        record_mdi: a.record_mdi.clone(),
         data_dir: a.data_dir.clone(),
         smooth_sbr: a.smooth_sbr,
         log: a.log.clone().map(|p| LogConfig { interval_s: a.log_interval, ..LogConfig::new(p) }),

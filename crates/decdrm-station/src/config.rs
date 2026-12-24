@@ -107,9 +107,13 @@ impl StationConfig {
     /// service, else the first audio service (a data service carrying the guide of the
     /// station's programme), and the owner in a station without audio services.
     pub fn epg_scope(&self, owner: usize) -> u32 {
+        self.epg_service(owner).id & 0xFF_FFFF
+    }
+
+    /// The service that [`Self::epg_scope`] names.
+    pub(crate) fn epg_service(&self, owner: usize) -> &ServiceSettings {
         let own = &self.services[owner];
-        let described = if own.is_audio() { own } else { self.services.iter().find(|s| s.is_audio()).unwrap_or(own) };
-        described.id & 0xFF_FFFF
+        if own.is_audio() { own } else { self.services.iter().find(|s| s.is_audio()).unwrap_or(own) }
     }
 }
 
@@ -190,8 +194,8 @@ impl ChannelSettings {
 // Output
 // ---------------------------------------------------------------------------------
 
-/// Where the transmitter signal goes. At least one of `file` and `device` must be
-/// given (the CLI's `--output` replaces both).
+/// Where the transmitter signal goes. At least one of `file`, `device` and `mdi` must
+/// be given (the CLI's `--output` replaces them all).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct OutputSettings {
@@ -204,6 +208,16 @@ pub struct OutputSettings {
     pub device: Option<String>,
     /// Audio queued ahead on the sound card, milliseconds.
     pub device_buffer_ms: u32,
+    /// Send the multiplex as MDI (TS 102 820) over UDP, for a modulator elsewhere:
+    /// `port` (on this computer), `host:port` or `interface:host:port`. Without a sound
+    /// card the station then runs in real time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdi: Option<String>,
+    /// Split the MDI into PFT fragments (TS 102 821) that fit an Ethernet frame, with
+    /// Reed-Solomon protection, for networks that lose packets. Off: an AF packet per
+    /// frame, as Dream sends it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mdi_pft: bool,
     /// Real IF signal or complex I/Q.
     pub format: SignalFormat,
     /// Real output: frequency of the DRM DC carrier, Hz. Default: the signal centred
@@ -227,6 +241,8 @@ impl Default for OutputSettings {
             sample_format: SampleFormat::Int16,
             device: None,
             device_buffer_ms: 400,
+            mdi: None,
+            mdi_pft: false,
             format: SignalFormat::Real,
             if_hz: None,
             iq_offset_hz: 0.0,
@@ -667,6 +683,10 @@ pub struct AppSettings {
     /// EPG: programmes of the schedule (`[[service.data.programme]]`).
     #[serde(rename = "programme", default)]
     pub programmes: Vec<EpgProgramme>,
+    /// EPG: logos of the station. The images must be files of a `website` application of
+    /// this station, which sends them.
+    #[serde(rename = "logo", default, deserialize_with = "one_or_more_logos", skip_serializing_if = "Vec::is_empty")]
+    pub logos: Vec<EpgLogo>,
     /// Journaline: RSS or Atom feed URLs (`http://` or `https://`), instead of a page
     /// file: a root menu of the feeds, each feed a menu of its items, each item a page
     /// with its description and link; fetched again every `feed_refresh` seconds.
@@ -708,6 +728,7 @@ impl AppSettings {
             segment_size: None,
             compress: false,
             programmes: Vec::new(),
+            logos: Vec::new(),
             feeds: Vec::new(),
             feed_refresh: None,
             feed_items: None,
@@ -739,6 +760,65 @@ pub struct EpgProgramme {
     /// Short description (up to 180 characters).
     #[serde(default)]
     pub description: Option<String>,
+    /// Logos of the programme, as [`AppSettings::logos`].
+    #[serde(rename = "logo", default, deserialize_with = "one_or_more_logos", skip_serializing_if = "Vec::is_empty")]
+    pub logos: Vec<EpgLogo>,
+}
+
+/// A logo in an EPG (TS 102 818 `multimedia`). In the file it is a table, or only the
+/// url as a string; what is left out is read from the image.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpgLogo {
+    /// Path of the PNG or JPEG file in the website, e.g. `logo-128x128.png`; or a
+    /// complete `https://` address, which receivers need Internet access for.
+    pub url: String,
+    /// `colour-square`, `colour-rectangle`, `mono-square`, `mono-rectangle` or
+    /// `unrestricted` (default: colour, square or rectangle by the image's shape).
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// MIME type (default: by the file extension).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// Width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    /// Height in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
+}
+
+impl EpgLogo {
+    /// A logo of which everything but the url is read from the image.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into(), ..Self::default() }
+    }
+}
+
+/// Read `logo`: one logo or a list, each a url or a table.
+fn one_or_more_logos<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<EpgLogo>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "a logo's file name, a table with `url`, or a list of them")]
+    enum One {
+        Url(String),
+        Table(EpgLogo),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "a logo's file name, a table with `url`, or a list of them")]
+    enum Some {
+        // The list first: serde also reads a struct (`EpgLogo`) from a list of values.
+        Many(Vec<One>),
+        One(One),
+    }
+    let list = match Some::deserialize(d)? {
+        Some::One(one) => vec![one],
+        Some::Many(list) => list,
+    };
+    let logo = |one| match one {
+        One::Url(url) => EpgLogo::new(url),
+        One::Table(logo) => logo,
+    };
+    Ok(list.into_iter().map(logo).collect())
 }
 
 /// An EPG programme file: `[[programme]]` entries.

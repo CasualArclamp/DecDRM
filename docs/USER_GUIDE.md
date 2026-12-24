@@ -202,6 +202,22 @@ decodes them directly: no radio part, the services are decoded straight away.
   link counters on hover. Its spectrum shows on the spectrum and waterfall plots (the
   axis is relative to the DRM signal), its impulse response on the impulse response
   plot. There are no constellations: MDI carries the decoded bits.
+
+### Record the multiplex as MDI
+
+*Record MDI…* saves the received multiplex to a small `.af` file. The file contains all
+services with their audio, text and data, as decoded. Eighty seconds of a 20 kHz signal
+take 0.45 MB; the WAV file of the same signal takes 7.7 MB.
+
+- To play the file, open it as a recording.
+- To transmit it again, give it to the modulator: `[mdi] input = "recording.af"` (see
+  [Modulator](#modulator-mdi-from-a-content-server)).
+- On the command line, use `decdrm rx … --record-mdi FILE.af`. `decdrm rx FILE.af` plays
+  the file.
+- The extension `.rsA` selects the file framing of Dream, and `.pcap` a network capture.
+- The recording has the services as received. Frames with errors stay in the file.
+- The recording starts when the service information and the interleaver are complete: 1
+  to 3 seconds after the receiver locks.
 - **Controlling an RSCI receiver:** enter its RCI address in *RCI to* (a port, or
   `host:port`). The frequency box then retunes it, and choosing a service selects it
   there too (RCI commands `cfre` and `cser`).
@@ -446,10 +462,13 @@ Its data groups are saved like any unknown data (`--data-dir`).
 | MOT Slideshow | *Slideshow* tab | `DIR/slides/` |
 | Broadcast Website | *Website* tab; *Open in browser* opens the HTML start page | `DIR/website/service<N>/` |
 | Journaline | *Journaline* tab (news pages, links) | — |
-| EPG (programme guide) | *EPG* tab (the programmes per service, the one on air highlighted) | `DIR/epg/*.xml` (TS 102 818 XML) |
+| EPG (programme guide) | *EPG* tab (the programmes per service, the one on air highlighted, with its logo) | `DIR/epg/*.xml` (TS 102 818 XML) |
 | TPEG | counted in *Data info* | `DIR/raw/service<N>_tpeg.bin` |
 | Other applications | counted in *Data info* | `DIR/raw/service<N>_app<XXX>.bin` |
 
+- **Station logos** come from the EPG. The EPG names the image, and the broadcast website
+  of the station carries the file. DecDRM shows the logo in the service bar and above the
+  programme guide when both are complete. This can take some minutes at a low bit rate.
 - **Raw captures** hold the data fields of the MSC data groups received with a valid
   CRC, one after the other; for TPEG that is the stream of TPEG transport frames.
 - **Synchronous stream mode** services go to `DIR/raw/service<N>_stream_app<XXX>.bin`.
@@ -548,7 +567,7 @@ multiplex: streams, bit rates, codec settings and what goes where.
   | `slideshow` | a folder of JPEG/PNG images |
   | `website` | a directory tree with a start page |
   | `journaline` | a TOML/JSON page file, or RSS/Atom `feeds` (see [below](#news-from-rss-feeds-journaline)) |
-  | `epg` | inline `[[…programme]]` entries and/or a file; the guide describes the station's audio service |
+  | `epg` | inline `[[…programme]]` entries and/or a file; the guide describes the station's audio service; station and programme logos (see [below](#station-logos-in-the-epg)) |
   | `tpeg` | a file, sent as TPEG |
   | `raw` | a file, sent as application `app_id` |
 
@@ -575,6 +594,41 @@ multiplex: streams, bit rates, codec settings and what goes where.
   - `[[afs.multiplex]]`: this multiplex elsewhere, in `khz`;
   - `[[afs.other]]`: a service on `drm`, `am`, `fm` (`mhz`) or `dab` (`channels`);
   - `[[afs.schedule]]` and `[[afs.region]]`, which the lists refer to.
+
+### Station logos in the EPG
+
+The EPG carries only the name of a logo. A `website` application of the same service
+carries the image file. Put the two applications in one packet stream:
+
+```toml
+[[service.app]]
+type = "epg"
+bitrate = 1000
+stream = "data"
+logo = ["logo-128x128.png", "logo-320x240.png"]   # files in the site folder
+
+[[service.app.programme]]
+title = "Morning Show"
+start = "2026-12-24T06:00:00Z"
+duration_min = 180
+logo = "morning.png"                              # optional: a logo of the programme
+
+[[service.app]]
+type = "website"
+path = "site"                                     # has index.html and the logo files
+bitrate = 2000
+stream = "data"
+```
+
+- `logo` is a file name, a table, or a list of them. A table sets `url`, `type`, `mime`,
+  `width` and `height`: `{ url = "logo.png", type = "colour-square" }`.
+- DecDRM reads the size, the type and the MIME type from the image if you omit them. The
+  image must be a PNG or JPEG file.
+- *Validate* and `--check` report an error if no website application carries the file.
+- An `https://` address is also possible. Only receivers with an Internet connection
+  can show that logo.
+- Use small files. An image of 10 kB takes 40 seconds at 2000 bit/s.
+- In the *Station* form, the EPG application has a *Station logos* field.
 
 ### Test signals: the channel simulator
 
@@ -646,6 +700,28 @@ The GUI's Transmitter tab has a *Modulator* card in the form and a status card:
 - the link counters.
 
 `decdrm tx` prints the same in its status lines.
+
+### MDI output: DecDRM as the content server
+
+The station can send its multiplex as MDI over UDP. A modulator at a different location
+then transmits it. The modulator can be DecDRM (see above), Dream or a commercial one.
+
+```toml
+[output]
+mdi = "192.168.1.20:8000"   # port, host:port or interface:host:port
+# mdi_pft = true            # PFT fragments with Reed-Solomon protection
+```
+
+- MDI can be the only output, or it can go out beside `file` or `device`.
+- The station sends one frame each 400 ms. The sound card sets the rate if `device` is
+  set.
+- `mdi_pft` splits each frame into fragments that fit an Ethernet packet. The modulator
+  can restore one lost fragment in each frame. Use it on a network that loses packets.
+- A network error does not stop the station. The log and the *Output* card show it.
+- MDI has no encryption and no authentication. Send it only through a network that you
+  trust.
+
+The command line option is `decdrm tx station.toml --mdi-output 192.168.1.20:8000`.
 
 To try the receiver's MDI/RSCI input or the modulator without a content server, the
 example program `mdi_source` turns a station file into MDI. It writes a recording,

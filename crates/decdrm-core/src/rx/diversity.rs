@@ -145,6 +145,8 @@ struct Ready {
     gap: bool,
     /// Branch 0's share of the weight (combined frames).
     share: Option<Real>,
+    /// Position in the super frame.
+    index: usize,
 }
 
 /// The pairing, combining and decoding of two branches' frames.
@@ -449,17 +451,17 @@ impl Combiner {
                     if let Some(c) = carrier_mix(&x, &y, m.ka, m.kb) {
                         self.carrier_mix = Some(c);
                     }
-                    Ready { cells: m.cells, from: [true, true], gap, share: Some(m.share) }
+                    Ready { cells: m.cells, from: [true, true], gap, share: Some(m.share), index: x.index }
                 }
                 [Some(x), None] => {
                     let snr = mean_weight(&x.cells);
                     self.record([true, false], [Some(snr), None], Some(snr), None);
-                    Ready { cells: x.cells, from: [true, false], gap, share: None }
+                    Ready { cells: x.cells, from: [true, false], gap, share: None, index: x.index }
                 }
                 [None, Some(y)] => {
                     let snr = mean_weight(&y.cells);
                     self.record([false, true], [None, Some(snr)], Some(snr), None);
-                    Ready { cells: y.cells, from: [false, true], gap, share: None }
+                    Ready { cells: y.cells, from: [false, true], gap, share: None, index: y.index }
                 }
                 [None, None] => continue,
             });
@@ -480,7 +482,9 @@ impl Combiner {
             self.decoder = Some(MscDecoder::new(cfg, r.cells.len(), self.iterations, self.metric));
             gap = true;
         }
-        self.decoder.as_mut()?.decode(&r.cells, gap)
+        let mut frame = self.decoder.as_mut()?.decode(&r.cells, gap)?;
+        frame.index = r.index;
+        Some(frame)
     }
 }
 

@@ -1,14 +1,15 @@
 //! Services of the multiplex as four bars like Dream's service buttons (codec, SBR, PS,
 //! rates, bit rate, protection, text, data applications; click to select), the text
 //! message of the selected audio service, the audio decoder status, the volume and the
-//! recording of the audio.
+//! recording of the audio and of the multiplex (MDI).
 
 use super::meter::HOT;
 use super::{Palette, heading, placeholder};
 use crate::indicators::{fmt_error_rate, fmt_time};
 use crate::receiver::RxSession;
-use decdrm_engine::{AudioCodingView, RecordingStatus, ServiceView};
-use eframe::egui::{self, Color32, RichText, Ui};
+use decdrm_engine::{AudioCodingView, MdiRecordingStatus, RecordingStatus, ServiceView};
+use eframe::egui::{self, Color32, RichText, TextureHandle, Ui};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Name shown for a service: its SDC label, else its service id.
@@ -282,9 +283,9 @@ fn draw_tag(ui: &mut Ui, t: &Tag) {
 }
 
 /// One service bar (Dream's service buttons): Short Id, label and bit rate, then the
-/// tags and the info line; a dim bar for an unused Short Id. Returns whether it was
-/// clicked.
-fn service_bar(ui: &mut Ui, short_id: u8, service: Option<&ServiceView>, selected: bool) -> bool {
+/// tags and the info line, all beside the station's logo if there is one; a dim bar for
+/// an unused Short Id. Returns whether it was clicked.
+fn service_bar(ui: &mut Ui, short_id: u8, service: Option<&ServiceView>, logo: Option<&TextureHandle>, selected: bool) -> bool {
     let v = ui.visuals().clone();
     let stroke = if selected {
         egui::Stroke::new(1.5, v.selection.bg_fill)
@@ -298,40 +299,14 @@ fn service_bar(ui: &mut Ui, short_id: u8, service: Option<&ServiceView>, selecte
         .inner_margin(egui::Margin::symmetric(6, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (badge_fill, badge_text) = if selected {
-                    (v.selection.bg_fill, v.selection.stroke.color)
-                } else {
-                    (v.widgets.inactive.bg_fill, v.text_color())
-                };
-                egui::Frame::new()
-                    .fill(badge_fill)
-                    .corner_radius(egui::CornerRadius::same(3))
-                    .inner_margin(egui::Margin::symmetric(6, 1))
-                    .show(ui, |ui| ui.label(RichText::new(short_id.to_string()).monospace().strong().color(badge_text)));
-                let Some(s) = service else {
-                    ui.label(RichText::new("—").weak());
-                    return;
-                };
-                ui.label(RichText::new(service_name(s)).strong().size(14.0));
-                if let Some(b) = headline_bitrate(s) {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(fmt_kbps(b)).monospace());
-                    });
-                }
+            let Some(logo) = logo else {
+                bar_content(ui, short_id, service, selected);
+                return;
+            };
+            ui.horizontal_top(|ui| {
+                super::logo::draw(ui, logo);
+                ui.vertical(|ui| bar_content(ui, short_id, service, selected));
             });
-            if let Some(s) = service {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
-                    for t in tags(s) {
-                        draw_tag(ui, &t);
-                    }
-                });
-                let info = info_line(s);
-                if !info.is_empty() {
-                    ui.label(RichText::new(info).weak().small());
-                }
-            }
         });
     let Some(s) = service else { return false };
     let response = ui
@@ -341,14 +316,55 @@ fn service_bar(ui: &mut Ui, short_id: u8, service: Option<&ServiceView>, selecte
     response.clicked()
 }
 
-/// Draw the panel with the playback `volume` (percent) slider, the recording controls
-/// (`record_dir`: the folder the dialog opens in) and the SBR band smoothing switch
+/// The rows of a service bar.
+fn bar_content(ui: &mut Ui, short_id: u8, service: Option<&ServiceView>, selected: bool) {
+    let v = ui.visuals().clone();
+    ui.horizontal(|ui| {
+        let (badge_fill, badge_text) = if selected {
+            (v.selection.bg_fill, v.selection.stroke.color)
+        } else {
+            (v.widgets.inactive.bg_fill, v.text_color())
+        };
+        egui::Frame::new()
+            .fill(badge_fill)
+            .corner_radius(egui::CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(6, 1))
+            .show(ui, |ui| ui.label(RichText::new(short_id.to_string()).monospace().strong().color(badge_text)));
+        let Some(s) = service else {
+            ui.label(RichText::new("—").weak());
+            return;
+        };
+        ui.label(RichText::new(service_name(s)).strong().size(14.0));
+        if let Some(b) = headline_bitrate(s) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(fmt_kbps(b)).monospace());
+            });
+        }
+    });
+    if let Some(s) = service {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+            for t in tags(s) {
+                draw_tag(ui, &t);
+            }
+        });
+        let info = info_line(s);
+        if !info.is_empty() {
+            ui.label(RichText::new(info).weak().small());
+        }
+    }
+}
+
+/// Draw the panel, with the services' `logos` by Short Id, the playback `volume`
+/// (percent) slider, the recording controls (`record_dir`: the folder the dialog opens
+/// in) and the SBR band smoothing switch
 /// (`smooth`: the stations it is on for, by DRM service ID); returns the short id of a
 /// service the user clicked. (The caller acts on it: selecting needs `&mut RxSession`,
 /// and this function only reads it.)
 pub fn show(
     ui: &mut Ui,
     rx: &RxSession,
+    logos: &BTreeMap<u8, TextureHandle>,
     volume: &mut f32,
     record_dir: &mut Option<PathBuf>,
     smooth: &mut Vec<u32>,
@@ -359,7 +375,7 @@ pub fn show(
     for short_id in 0..SLOTS {
         let service = rx.snap.services.iter().find(|s| s.short_id == short_id);
         let selected = service.is_some() && rx.snap.selected_service == Some(short_id);
-        if service_bar(ui, short_id, service, selected) {
+        if service_bar(ui, short_id, service, logos.get(&short_id), selected) {
             clicked = Some(short_id);
         }
     }
@@ -431,15 +447,28 @@ const RECORD_HELP: &str = "Record the audio you hear to a WAV file (or FLAC: sma
      Stop: as decoded, at the station's sample rate and channels, whatever the volume. If the audio format changes \
      (another service), the recording carries on in a new file, name-2.wav.";
 
-/// The audio's buttons: record, the RF monitor and the SBR band smoothing.
+const MDI_HELP: &str = "Record the received multiplex as MDI (ETSI TS 102 820) to a small .af file until you press Stop \
+     MDI: every service with its audio, text and data, as decoded. DecDRM plays the file again (open it as a \
+     recording) and transmits it again ([mdi] input in the Transmitter tab).";
+
+/// The buttons: record, record MDI, the RF monitor and the SBR band smoothing; under
+/// them a status line for each recording.
 fn record_row(ui: &mut Ui, rx: &RxSession, record_dir: &mut Option<PathBuf>, smooth: &mut Vec<u32>) {
     let running = rx.is_running() && !rx.is_stopping();
     let rec = rx.snap.audio.recording.as_ref();
+    let mdi = rx.snap.mdi_recording.as_ref();
     ui.horizontal_wrapped(|ui| {
         record_button(ui, rx, rec, running, record_dir);
+        mdi_button(ui, rx, mdi, running, record_dir);
         monitor_toggle(ui, rx, running);
         smooth_toggle(ui, rx, running, smooth);
     });
+    if let Some(r) = rec {
+        ui.horizontal_wrapped(|ui| recording_line(ui, r, running));
+    }
+    if let Some(r) = mdi {
+        ui.horizontal_wrapped(|ui| mdi_line(ui, r, running));
+    }
 }
 
 /// SBR band smoothing for the station being decoded, remembered per station (`smooth`:
@@ -506,34 +535,87 @@ fn monitor_toggle(ui: &mut Ui, rx: &RxSession, running: bool) {
     }
 }
 
-/// The Record / Stop recording button and the recording's state.
+fn stop_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let stop = egui::Button::new(RichText::new(format!("\u{25A0}  {text}")).color(Color32::WHITE)).fill(HOT);
+    ui.add(stop).on_hover_text("End the recording and complete the file")
+}
+
+/// The Record / Stop recording button.
 fn record_button(ui: &mut Ui, rx: &RxSession, rec: Option<&RecordingStatus>, running: bool, record_dir: &mut Option<PathBuf>) {
-    match rec.filter(|r| r.active && running) {
-        Some(r) => {
-            let stop = egui::Button::new(RichText::new("\u{25A0}  Stop recording").color(Color32::WHITE)).fill(HOT);
-            if ui.add(stop).on_hover_text("End the recording and complete the file").clicked() {
-                rx.stop_recording();
-            }
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, HOT);
-            let time = if r.format.is_some() { fmt_time(r.seconds) } else { "waiting for audio".into() };
-            ui.label(RichText::new(time).monospace().color(HOT));
-            ui.label(RichText::new(file_names(r)).weak()).on_hover_text(recording_details(r));
+    if running && rec.is_some_and(|r| r.active) {
+        if stop_button(ui, "Stop recording").clicked() {
+            rx.stop_recording();
         }
-        None => {
-            let record = ui
-                .add_enabled(running, egui::Button::new("\u{23FA}  Record\u{2026}"))
-                .on_hover_text(RECORD_HELP)
-                .on_disabled_hover_text("Start receiving first, then record what you hear");
-            if record.clicked()
-                && let Some(path) = pick_recording_file(rx, record_dir)
-            {
-                rx.start_recording(path);
-            }
-            if let Some(r) = rec {
-                finished_recording(ui, r);
-            }
+        return;
+    }
+    let record = ui
+        .add_enabled(running, egui::Button::new("\u{23FA}  Record\u{2026}"))
+        .on_hover_text(RECORD_HELP)
+        .on_disabled_hover_text("Start receiving first, then record what you hear");
+    if record.clicked()
+        && let Some(path) = pick_recording_file(rx, record_dir)
+    {
+        rx.start_recording(path);
+    }
+}
+
+/// The Record MDI / Stop MDI button.
+fn mdi_button(ui: &mut Ui, rx: &RxSession, rec: Option<&MdiRecordingStatus>, running: bool, record_dir: &mut Option<PathBuf>) {
+    if running && rec.is_some_and(|r| r.active) {
+        if stop_button(ui, "Stop MDI").clicked() {
+            rx.stop_mdi_recording();
         }
+        return;
+    }
+    let record = ui
+        .add_enabled(running, egui::Button::new("\u{23FA}  Record MDI\u{2026}"))
+        .on_hover_text(MDI_HELP)
+        .on_disabled_hover_text("Start receiving first, then record the multiplex");
+    if record.clicked()
+        && let Some(path) = pick_mdi_file(rx, record_dir)
+    {
+        rx.start_mdi_recording(path);
+    }
+}
+
+/// The red dot and the time of a recording in progress.
+fn recording_time(ui: &mut Ui, time: String) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, HOT);
+    ui.label(RichText::new(time).monospace().color(HOT));
+}
+
+/// The state of the audio recording.
+fn recording_line(ui: &mut Ui, r: &RecordingStatus, running: bool) {
+    if r.active && running {
+        recording_time(ui, if r.format.is_some() { fmt_time(r.seconds) } else { "waiting for audio".into() });
+        ui.label(RichText::new(file_names(r)).weak()).on_hover_text(recording_details(r));
+    } else {
+        finished_recording(ui, r);
+    }
+}
+
+/// The state of the MDI recording.
+fn mdi_line(ui: &mut Ui, r: &MdiRecordingStatus, running: bool) {
+    let path = r.path.display().to_string();
+    if r.active && running {
+        recording_time(ui, if r.frames > 0 { fmt_time(r.seconds) } else { "waiting for the multiplex".into() });
+        ui.label(RichText::new(r.describe()).weak()).on_hover_text(path);
+    } else if let Some(e) = &r.error {
+        ui.add(egui::Label::new(RichText::new(format!("MDI recording stopped: {e}")).color(Palette::for_ui(ui).error)).wrap());
+    } else {
+        ui.label(RichText::new(format!("Saved {}", r.describe())).weak()).on_hover_text(path);
+        show_folder(ui, &r.path);
+    }
+}
+
+/// A button that opens the folder of `file`.
+fn show_folder(ui: &mut Ui, file: &Path) {
+    if let Some(dir) = file.parent()
+        && ui.small_button("Show").on_hover_text(format!("Open {}", dir.display())).clicked()
+    {
+        // Rust note: `that_detached` returns at once, without waiting for the file manager.
+        let _ = open::that_detached(dir);
     }
 }
 
@@ -545,11 +627,8 @@ fn finished_recording(ui: &mut Ui, r: &RecordingStatus) {
         ui.label(RichText::new(format!("Saved {} in {}", fmt_time(r.seconds), file_names(r))).weak())
             .on_hover_text(recording_details(r));
     }
-    if let Some(dir) = r.path.parent().filter(|_| !r.files.is_empty())
-        && ui.small_button("Show").on_hover_text(format!("Open {}", dir.display())).clicked()
-    {
-        // Rust note: `that_detached` returns at once, without waiting for the file manager.
-        let _ = open::that_detached(dir);
+    if !r.files.is_empty() {
+        show_folder(ui, &r.path);
     }
 }
 
@@ -576,13 +655,26 @@ fn recording_details(r: &RecordingStatus) -> String {
 
 /// Ask where to record, offering [`recording_name`] in the folder used last.
 fn pick_recording_file(rx: &RxSession, record_dir: &mut Option<PathBuf>) -> Option<PathBuf> {
+    let filters = [("WAV", "wav"), ("FLAC (smaller, lossless)", "flac")];
+    pick_file(rx, record_dir, "Record the audio to", &filters)
+}
+
+/// The same for an MDI recording.
+fn pick_mdi_file(rx: &RxSession, record_dir: &mut Option<PathBuf>) -> Option<PathBuf> {
+    pick_file(rx, record_dir, "Record the multiplex (MDI) to", &[("MDI (AF packets)", "af"), ("Network capture", "pcap")])
+}
+
+/// A save dialog with `filters` (name, extension); the first is the default.
+fn pick_file(rx: &RxSession, record_dir: &mut Option<PathBuf>, title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {
+    let extension = filters[0].1;
     let service = rx.snap.selected_service.and_then(|id| rx.snap.services.iter().find(|s| s.short_id == id));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut dialog = rfd::FileDialog::new()
-        .set_title("Record the audio to")
-        .add_filter("WAV", &["wav"])
-        .add_filter("FLAC (smaller, lossless)", &["flac"])
-        .set_file_name(recording_name(service.map(service_name).as_deref(), now));
+        .set_title(title)
+        .set_file_name(recording_name(service.map(service_name).as_deref(), now, extension));
+    for (name, ext) in filters {
+        dialog = dialog.add_filter(*name, &[*ext]);
+    }
     if let Some(dir) = record_dir.as_deref().filter(|d| d.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
@@ -590,7 +682,7 @@ fn pick_recording_file(rx: &RxSession, record_dir: &mut Option<PathBuf>) -> Opti
     // on its own thread, so no audio is lost meanwhile (none is recorded either).
     let mut path = dialog.save_file()?;
     if path.extension().is_none() {
-        path.set_extension("wav");
+        path.set_extension(extension);
     }
     *record_dir = path.parent().map(Path::to_path_buf);
     Some(path)
@@ -599,14 +691,14 @@ fn pick_recording_file(rx: &RxSession, record_dir: &mut Option<PathBuf>) -> Opti
 /// File name offered for a recording: the service, the date and the time (UTC) of
 /// `unix_s`, e.g. `Radio Kuwait 2026-10-02 1530 UTC.wav`; characters that file names
 /// cannot have become `_`.
-pub fn recording_name(service: Option<&str>, unix_s: i64) -> String {
+pub fn recording_name(service: Option<&str>, unix_s: i64, extension: &str) -> String {
     let label: String =
         service.unwrap_or_default().chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     let label = label.trim().trim_end_matches('.');
     let label = if label.is_empty() { "DecDRM" } else { label };
     let (y, m, d) = decdrm_data::time::civil_from_days(unix_s.div_euclid(86_400));
     let minute = unix_s.rem_euclid(86_400) / 60;
-    format!("{label} {y:04}-{m:02}-{d:02} {:02}{:02} UTC.wav", minute / 60, minute % 60)
+    format!("{label} {y:04}-{m:02}-{d:02} {:02}{:02} UTC.{extension}", minute / 60, minute % 60)
 }
 
 /// Playback volume in percent (a squared law, see `settings::volume_gain`), adjustable
@@ -633,10 +725,10 @@ mod tests {
     fn recording_names() {
         // 2026-10-02 15:30:59 UTC.
         let t = 1_790_955_059;
-        assert_eq!(recording_name(Some("Radio Kuwait"), t), "Radio Kuwait 2026-10-02 1530 UTC.wav");
-        assert_eq!(recording_name(Some(" AC/DC: \"Live\"? "), t), "AC_DC_ _Live__ 2026-10-02 1530 UTC.wav");
-        assert_eq!(recording_name(Some("..."), t), "DecDRM 2026-10-02 1530 UTC.wav");
-        assert_eq!(recording_name(None, 0), "DecDRM 1970-01-01 0000 UTC.wav");
+        assert_eq!(recording_name(Some("Radio Kuwait"), t, "wav"), "Radio Kuwait 2026-10-02 1530 UTC.wav");
+        assert_eq!(recording_name(Some(" AC/DC: \"Live\"? "), t, "wav"), "AC_DC_ _Live__ 2026-10-02 1530 UTC.wav");
+        assert_eq!(recording_name(Some("..."), t, "wav"), "DecDRM 2026-10-02 1530 UTC.wav");
+        assert_eq!(recording_name(None, 0, "af"), "DecDRM 1970-01-01 0000 UTC.af");
     }
 
     #[test]

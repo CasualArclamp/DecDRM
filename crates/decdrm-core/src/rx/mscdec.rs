@@ -59,6 +59,7 @@ impl MscDecoder {
             hpp_bits,
             path_metric: info.path_metrics.last().copied().unwrap_or(0.0),
             complete,
+            index: 0, // set by the caller
         })
     }
 }

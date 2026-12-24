@@ -536,6 +536,12 @@ impl DcpFileWriter {
         }
     }
 
+    /// Hand what is buffered to the operating system.
+    pub fn flush(&mut self) -> io::Result<()> {
+        use io::Write;
+        self.w.flush()
+    }
+
     /// Flush and close.
     pub fn finish(mut self) -> io::Result<()> {
         use io::Write;

@@ -24,6 +24,9 @@ file = "drm_station.wav"     # WAV or FLAC, 48 kHz; the CLI's --output FILE repl
 sample_format = "int16"      # "int16", "int24" or "float32" (WAV only)
 # device = "CABLE-A Input"   # sound card (name or unique part of it; "default" = system default)
 # device_buffer_ms = 400     # audio queued ahead on the sound card
+# mdi = "192.168.1.20:8000"  # also send the multiplex as MDI (ETSI TS 102 820) over UDP to a
+                             # modulator: port, host:port or interface:host:port
+# mdi_pft = false            # MDI in PFT fragments with Reed-Solomon protection (lossy networks)
 format = "real"              # "real" IF signal (1 channel) or "iq" (2 channels, I left)
 # if_hz = 12000              # real: DRM DC carrier frequency; default: the signal centred at 12 kHz
                              # (DC carrier 12 kHz for 9/10 kHz, ~9.7 kHz for 4.5/5 kHz, ~7 kHz for 18/20)
@@ -130,6 +133,10 @@ type = "epg"                 # programme guide of the audio service's schedule
 bitrate = 400
 stream = "data"
 # path = "schedule.toml"     # more [[programme]] entries from a file
+# logo = ["logo-128x128.png", "logo-320x240.png"]  # station logos: PNG or JPEG files in the site
+                             # folder of a "website" application of the same service (below).
+                             # A table sets more: { url = "logo.png", type = "colour-square" }
+                             # A programme takes logo = "show.png" in the same way.
 
 [[service.app.programme]]
 title = "Morning Show"       # mediumName (16 characters; longer names also go to longName)
@@ -141,6 +148,13 @@ description = "Music and news to start the day"
 title = "DecDRM Hour"
 start = "2026-09-29T09:00:00Z"
 duration_min = 60
+
+# The website that carries the logos (or give https:// addresses as logo, without a website):
+# [[service.app]]
+# type = "website"
+# path = "site"              # folder with index.html and the logo files
+# bitrate = 2000
+# stream = "data"
 
 # --- Alternative frequencies (SDC types 3, 11, 4, 7): receivers show them -------------
 # [[afs.multiplex]]           # this multiplex on other frequencies

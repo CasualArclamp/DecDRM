@@ -771,6 +771,27 @@ symbol lengths are 1152/1024/704/448 samples for modes A/B/C/D.
       titles received. Not verified: real Icecast/SHOUTCAST servers and real encoders'
       streams (no internet in development).
 
+- [x] **EPG logos, MDI recording and MDI output** (2026-12-24; GitHub issues 14, 15, 17).
+      *Logos, transmitter:* `logo` of an EPG application and of a programme
+      (`station::logo`): `multimedia` elements (TS 102 818) in a service information
+      object and in the programme; the image must be in a website application of the
+      station; type, size and MIME type come from the file. The ensemble has the logos
+      too if there is only one audio service. *Logos, receiver:* `DataServices::station`
+      (the service's entry, else the ensemble's) and `picture` (the website's file, else
+      an object of the EPG carousel); drawn in the service bar and above the guide
+      (`panels::logo`, scaled to physical pixels). *MDI recording:* `engine::mdi_out`
+      makes one MDI frame of each decoded multiplex frame. The FAC and the SDC are joined
+      by the position in the super frame (`MscFrame::index`), so each frame is complete.
+      With the long interleaver the streams are 4 frames older than the FAC beside them,
+      which is harmless: a new transmission interleaves again. `dlfc` skips by the
+      movement of the position after a gap, so a modulator stays in step. A frame with
+      bit errors is kept. *MDI output:* `station::mdi_output` (AF packets, or PFT with
+      one repairable fragment), paced at 400 ms without a sound card. Tests: station →
+      receiver → `.af` → modulator → receiver with both interleavers, UDP with and
+      without PFT, a logo through the transmitter and receiver. *Not verified:* a live
+      signal with logos (no local recording of CNR-1 has its EPG), and MDI to a
+      commercial modulator or Dream.
+
 ## Conventions
 
 * Cite the spec in doc comments: `ES 201 980 §7.3.2`. When an algorithm is borrowed from

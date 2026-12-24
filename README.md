@@ -46,7 +46,7 @@ encoding) and libopus.
   MOT slideshow, Broadcast Website, Journaline, EPG, TPEG/raw capture (`--data-dir`),
   broadcast time, alternative frequencies.
 - Transmitter: up to four services with AAC/HE-AAC/xHE-AAC/Opus audio, text,
-  slideshow, website, Journaline, EPG, TPEG and raw data, alternative frequencies,
+  slideshow, website, Journaline, EPG with station logos, TPEG and raw data, alternative frequencies,
   every MSC mode incl. hierarchical 64-QAM and unequal protection, programme audio
   from a file, a sound card, a test tone or an internet radio stream (Icecast/SHOUTCAST
   over HTTP/HTTPS, MP3/AAC/Ogg/FLAC, its titles as text messages), WAV/FLAC or
@@ -58,7 +58,7 @@ encoding) and libopus.
   fading map (channel gain per carrier over time) and a delay–Doppler map (each
   propagation path at its delay and Doppler shift), status LEDs, Dream-style service
   bars (codec, SBR/PS, bit rate, protection, data applications), text,
-  slideshow, Journaline browser, broadcast website, EPG, broadcast clock, alternative
+  slideshow, Journaline browser, broadcast website, EPG with station logos, broadcast clock, alternative
   frequencies, recording of the audio (WAV/FLAC), and a transmitter tab whose
   Journaline pages can be edited while on the air or made from RSS/Atom feeds.
 - KiwiSDR client: DecDRM tunes a KiwiSDR on the internet and decodes its I/Q directly
@@ -78,6 +78,8 @@ encoding) and libopus.
   an RSCI receiver's status, spectrum and impulse response, retunes it by RCI, and
   accepts RCI itself. The transmitter works as a **modulator** for MDI from a content
   server (`[mdi]` in the station file), filling lost frames so the signal never stops.
+  The receiver records the multiplex to a small MDI file (`.af`), and the transmitter
+  sends its own multiplex as MDI over UDP (`[output] mdi`).
 - Station schedule, like Dream's *Stations* dialog: the DRM broadcasts on the air now
   from EiBi's or Dream's schedule (downloaded on request), in the GUI's *Schedule* tab
   and with `decdrm schedule`; a frequency in a recording's file name (KiwiSDR

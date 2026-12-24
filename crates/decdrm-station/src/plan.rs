@@ -528,8 +528,16 @@ pub(crate) fn output_config(out: &crate::config::OutputSettings, layout: Option<
 /// Checks of `[output]`.
 fn check_output(cfg: &StationConfig, p: &mut Problems) {
     let out = &cfg.output;
-    if out.file.is_none() && out.device.is_none() {
-        p.push("output: set `file` and/or `device`");
+    if out.file.is_none() && out.device.is_none() && out.mdi.is_none() {
+        p.push("output: set `file`, `device` and/or `mdi`");
+    }
+    if let Some(text) = &out.mdi {
+        if let Err(e) = crate::mdi_output::destination(text) {
+            p.push(e);
+        }
+        if cfg.mdi.is_some() {
+            p.push("output: mdi is for a station with its own services, not for a modulator ([mdi])");
+        }
     }
     if let Some(f) = &out.file {
         let path = cfg.resolve(f);
@@ -751,7 +759,7 @@ fn build(cfg: &StationConfig) -> Result<MultiplexPlan> {
             if feed_settings && app.kind != AppKind::Journaline {
                 p.push(format!("{name}: feeds (and feed_refresh, feed_items, feed_title) are only used with type = \"journaline\""));
             }
-            if let Err(e) = crate::data::check_content(cfg, app) {
+            if let Err(e) = crate::data::check_content(cfg, i, app) {
                 p.push(format!("{name}: {e}"));
             }
         }

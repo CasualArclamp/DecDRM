@@ -1,6 +1,7 @@
 //! Programme guide view: the programmes of the EPGs received, per service, sorted,
-//! with the programme on air highlighted.
+//! with the programme on air highlighted, under the station's logo and name.
 
+use super::logo::{self, HEADER_HEIGHT, LogoCache};
 use super::placeholder;
 use super::services::service_name;
 use crate::data::{DataServices, GuideKey};
@@ -43,6 +44,36 @@ pub fn fmt_slot(p: &Programme) -> String {
     }
 }
 
+/// The logo and name of the service `id` from the service information. The logo of the
+/// programme on air takes the place of the station's, if it has one.
+fn station_header(
+    ui: &mut Ui,
+    data: &DataServices,
+    id: Option<u32>,
+    on_air: Option<&Programme>,
+    logos: &mut LogoCache,
+) {
+    let station = data.station(id.map(|id| id & 0xFF_FFFF));
+    let carrier = station.map_or(0, |(c, _)| c);
+    let ctx = ui.ctx().clone();
+    let mut get = |list: &[crate::epg::Logo]| logos.get(&ctx, data, list, carrier, HEADER_HEIGHT);
+    let texture = on_air
+        .and_then(|p| get(&p.logos))
+        .or_else(|| station.and_then(|(_, s)| get(&s.logos)));
+    let name = station.and_then(|(_, s)| s.name.as_deref());
+    if texture.is_none() && name.is_none() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        if let Some(t) = &texture {
+            logo::draw(ui, t);
+        }
+        if let Some(name) = name {
+            ui.label(RichText::new(name).strong().size(16.0));
+        }
+    });
+}
+
 impl EpgView {
     /// `now` is the time to compare with (Unix seconds); `broadcast_clock` says whether
     /// it is the broadcast time from the SDC or the system clock.
@@ -53,6 +84,7 @@ impl EpgView {
         services: &[ServiceView],
         now: i64,
         broadcast_clock: bool,
+        logos: &mut LogoCache,
     ) {
         let guides = data.guides();
         let (errors, first_error) = data.epg_errors();
@@ -67,6 +99,9 @@ impl EpgView {
             self.selected = keys.first().copied();
         }
         let Some(key) = self.selected else {
+            // Service information comes alone too, or before the first guide.
+            let id = services.iter().find(|s| s.is_audio).or(services.first()).map(|s| s.service_id);
+            station_header(ui, data, id, None, logos);
             placeholder(ui, "No programme guide received yet.");
             return;
         };
@@ -81,6 +116,11 @@ impl EpgView {
         }
         let programmes = &guides[&key];
         let running = running_index(programmes, now);
+        let id = match key {
+            GuideKey::Service(id) => Some(id),
+            GuideKey::Carrier(_) => None,
+        };
+        station_header(ui, data, id, running.map(|i| &programmes[i]), logos);
         let clock = if broadcast_clock {
             "broadcast clock"
         } else {
@@ -152,6 +192,7 @@ mod tests {
             duration: minutes * 60,
             title: title.into(),
             description: None,
+            logos: Vec::new(),
         }
     }
 

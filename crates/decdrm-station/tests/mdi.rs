@@ -328,3 +328,245 @@ fn remote_control_by_rci() {
     assert!(has("can be retuned"), "{log:#?}");
     assert!(has("start iq recording (profile A): not supported"), "{log:#?}");
 }
+
+/// Read a DCP recording back: its MDI frames.
+fn read_frames(path: &std::path::Path) -> Vec<MdiFrame> {
+    use decdrm_engine::decdrm_mdi::source::{MdiInput, MdiRead};
+    let mut input = MdiInput::open(MdiOrigin::parse(path.to_str().unwrap()).unwrap(), false).unwrap();
+    let mut frames = Vec::new();
+    while let MdiRead::Frame(f) = input.read(Duration::ZERO).unwrap() {
+        frames.push(*f);
+    }
+    frames
+}
+
+/// 20 s of noise in `dir/noise.wav`: unlike a tone's, no two encoded frames are equal.
+fn write_noise(dir: &std::path::Path) {
+    use decdrm_io::{AudioFormat, Container, Encoding, FileWriter};
+    let format = AudioFormat { sample_rate: 24_000, channels: 1 };
+    let mut w = FileWriter::create(dir.join("noise.wav"), format, Container::Wav, Encoding::Int16).unwrap();
+    let mut x = 1u32;
+    let samples: Vec<f32> = (0..480_000)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 16) as f32 / 65_536.0 * 0.4 - 0.2
+        })
+        .collect();
+    w.write(&samples).unwrap();
+    w.finalize().unwrap();
+}
+
+/// Where in `sent` the frame with these streams is; it must be there once only.
+fn find(sent: &[MdiFrame], f: &MdiFrame) -> usize {
+    let mut at = sent.iter().enumerate().filter(|(_, s)| s.streams == f.streams).map(|(i, _)| i);
+    let first = at.next().expect("the first frame was sent");
+    assert_eq!(at.next(), None, "the frames are not unique");
+    first
+}
+
+/// A receiver records what it decodes from a signal as MDI (`.af`); the recording has
+/// the frames the station made, it plays again, and a modulator transmits it again.
+#[test]
+fn received_multiplex_recorded_as_mdi() {
+    for interleaving in ["short", "long"] {
+        record_and_transmit_again(interleaving);
+    }
+}
+
+fn record_and_transmit_again(interleaving: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    write_noise(dir.path());
+    let toml = format!(
+        r#"
+        [channel]
+        mode = "B"
+        occupancy = 3
+        msc_mode = "64-QAM"
+        interleaving = "{interleaving}"
+        [output]
+        file = "rf.wav"
+        [[service]]
+        label = "MDI Test"
+        id = 0xD0D0C9
+        [service.audio]
+        codec = "aac"
+        core_rate = 24000
+        text = ["Hello MDI"]
+        input = {{ file = "noise.wav" }}
+        [[service]]
+        label = "News"
+        id = 0xD0D0CA
+        [service.audio]
+        codec = "aac"
+        core_rate = 12000
+        input = {{ tone_hz = 700.0 }}
+    "#
+    );
+    let mut cfg = StationConfig::from_toml_str(&toml).unwrap();
+    cfg.base_dir = Some(dir.path().to_path_buf());
+    let mut station = Station::new(cfg).unwrap_or_else(|e| panic!("{e}"));
+    station.capture_mdi(true);
+    let sent: Vec<MdiFrame> = (0..45)
+        .map(|_| {
+            station.transmit_frame().unwrap();
+            station.last_mdi().cloned().unwrap()
+        })
+        .collect();
+    station.finish().unwrap();
+
+    // Receive the signal and record the multiplex.
+    let af = dir.path().join("rx.af");
+    let input = InputSpec::File { path: dir.path().join("rf.wav"), realtime: false };
+    let engine = Engine::start(EngineConfig { input, record_mdi: Some(af.clone()), ..EngineConfig::default() });
+    let mut log = Vec::new();
+    assert!(run_until(&engine, &mut log, Duration::from_secs(120), |s| s.stopped), "{log:#?}");
+    let snap = engine.snapshot();
+    drop(engine);
+    let rec = snap.mdi_recording.clone().expect("recording status");
+    assert_eq!((rec.active, rec.error.as_deref()), (false, None), "{log:#?}");
+    assert!(rec.frames >= 30, "{interleaving}: {rec:?}");
+    assert_eq!(rec.bytes, std::fs::metadata(&af).unwrap().len());
+
+    // Each frame's streams are those of one frame the station sent, in order. The
+    // position in the super frame may differ (the long interleaver delays the MSC).
+    let got = read_frames(&af);
+    assert_eq!(got.len() as u64, rec.frames);
+    let first = find(&sent, &got[0]);
+    for (i, f) in got.iter().enumerate() {
+        assert!(f.streams == sent[first + i].streams, "{interleaving}: frame {i}");
+        assert_eq!(f.sdci, sent[0].sdci);
+        assert_eq!(f.robustness, sent[0].robustness);
+        assert_eq!(f.dlfc, Some(i as u32), "no frame lost");
+        let position = decdrm_core::fac::Fac::parse(&decdrm_core::bits::unpack(&f.fac.unwrap())).unwrap().channel.frame_index;
+        assert_eq!(position == 0, f.sdc.is_some(), "{interleaving}: SDC in the first frame of a super frame ({i})");
+    }
+
+    // The modulator transmits the recording; a receiver decodes that signal.
+    let toml = "[mdi]\ninput = \"rx.af\"\n[output]\nfile = \"again.wav\"\n";
+    let mut cfg = StationConfig::from_toml_str(toml).unwrap();
+    cfg.base_dir = Some(dir.path().to_path_buf());
+    let mut station = Station::new(cfg).unwrap_or_else(|e| panic!("{e}"));
+    let t0 = Instant::now();
+    while !station.inputs_finished() && t0.elapsed() < Duration::from_secs(60) {
+        station.transmit_frame().unwrap();
+    }
+    let m = station.finish().unwrap().mdi.unwrap();
+    assert_eq!((m.fillers, m.dropped), (0, 0), "{m:?}");
+    assert!(m.frames + 3 > rec.frames, "{m:?}");
+    let (ok, concealed, texts, labels) = decode(&dir.path().join("again.wav"));
+    assert!(ok >= 100, "{interleaving}: {ok} audio frames ok");
+    assert_eq!(concealed, 0);
+    assert!(texts.iter().any(|t| t == "Hello MDI"), "{texts:?}");
+    assert_eq!(labels, ["MDI Test", "News"]);
+}
+
+/// The station sends MDI over UDP in real time as its only output; a modulator (here
+/// the engine's MDI input) receives every frame, plain and in PFT fragments.
+#[test]
+fn station_sends_mdi_over_udp() {
+    for pft in [false, true] {
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = udp.local_addr().unwrap().port();
+        drop(udp);
+        let origin = MdiOrigin::Udp(UdpOrigin { port, group: Some(Ipv4Addr::LOCALHOST), interface: None, source: None });
+        let mut input = decdrm_engine::decdrm_mdi::source::MdiInput::open(origin, false).unwrap();
+        let toml = format!(
+            r#"
+            [output]
+            mdi = "127.0.0.1:{port}"
+            mdi_pft = {pft}
+            [[service]]
+            label = "MDI Test"
+            id = 0xD0D0C9
+            [service.audio]
+            codec = "aac"
+            core_rate = 24000
+            input = {{ tone_hz = 1000.0 }}
+        "#
+        );
+        let cfg = StationConfig::from_toml_str(&toml).unwrap();
+        let mut station = Station::new(cfg).unwrap_or_else(|e| panic!("{e}"));
+        station.capture_mdi(true);
+        let t0 = Instant::now();
+        for i in 0..6 {
+            station.transmit_frame().unwrap();
+            let decdrm_engine::decdrm_mdi::source::MdiRead::Frame(f) = input.read(Duration::from_secs(2)).unwrap() else {
+                panic!("frame {i} did not arrive (pft {pft})");
+            };
+            let sent = station.last_mdi().unwrap();
+            assert_eq!((&f.streams, &f.fac, &f.sdc, f.dlfc), (&sent.streams, &sent.fac, &sent.sdc, sent.dlfc));
+        }
+        assert!(t0.elapsed() >= Duration::from_millis(2300), "400 ms per frame: {:?}", t0.elapsed());
+        let status = station.finish().unwrap();
+        let out = status.mdi_output.unwrap();
+        assert_eq!((out.frames, out.failed), (6, 0));
+        assert_eq!(out.destination, format!("127.0.0.1:{port}"));
+    }
+}
+
+/// Wrong MDI output settings are named before the start.
+#[test]
+fn mdi_output_checks() {
+    let bad = |toml: &str| StationConfig::from_toml_str(toml).unwrap().validate().unwrap_err().to_string();
+    let service = "[[service]]\nlabel = \"T\"\nid = 1\n[service.audio]\ncodec = \"aac\"\ninput = { tone_hz = 1000.0 }\n";
+    let e = bad(&format!("[output]\nmdi = \"nowhere\"\n{service}"));
+    assert!(e.contains("output: mdi"), "{e}");
+    let e = bad("[mdi]\ninput = \"8000\"\n[output]\nmdi = \"127.0.0.1:8001\"\n");
+    assert!(e.contains("not for a modulator"), "{e}");
+}
+
+/// MDI from diversity reception: the combiner's frames, with the FAC and SDC of either
+/// receiver; one of them is 1.3 s late and loses the signal for a time.
+#[test]
+fn diversity_reception_as_mdi() {
+    use decdrm_engine::{ReceiverConfig, Session, SessionEvent};
+    let dir = tempfile::tempdir().unwrap();
+    write_noise(dir.path());
+    let toml = r#"
+        [channel]
+        interleaving = "short"
+        [output]
+        file = "rf.wav"
+        [[service]]
+        label = "MDI Test"
+        id = 0xD0D0C9
+        [service.audio]
+        codec = "aac"
+        core_rate = 24000
+        input = { file = "noise.wav" }
+    "#;
+    let mut cfg = StationConfig::from_toml_str(toml).unwrap();
+    cfg.base_dir = Some(dir.path().to_path_buf());
+    let mut station = Station::new(cfg).unwrap_or_else(|e| panic!("{e}"));
+    station.capture_mdi(true);
+    let (mut signal, mut sent) = (Vec::new(), Vec::new());
+    for _ in 0..50 {
+        signal.extend_from_slice(station.transmit_frame().unwrap());
+        sent.push(station.last_mdi().cloned().unwrap());
+    }
+    let mut late = vec![0.0f32; 62_400];
+    late.extend_from_slice(&signal);
+    late[480_000..576_000].fill(0.0);
+
+    let mut session = Session::new_diversity([ReceiverConfig::default(), ReceiverConfig::default()]);
+    session.capture_mdi(true);
+    let mut events = Vec::new();
+    for (a, b) in signal.chunks(4800).zip(late.chunks(4800)) {
+        events.extend(session.push_branch(0, a));
+        events.extend(session.push_branch(1, b));
+    }
+    events.extend(session.flush());
+    let got: Vec<MdiFrame> = events.into_iter().filter_map(|e| if let SessionEvent::Mdi(f) = e { Some(*f) } else { None }).collect();
+    assert!(got.len() >= 40, "{} frames", got.len());
+    let first = find(&sent, &got[0]);
+    for (i, f) in got.iter().enumerate() {
+        let s = &sent[first + i];
+        assert!(f.streams == s.streams, "streams of frame {i}");
+        assert_eq!((&f.fac, f.dlfc), (&s.fac, Some(i as u32)), "frame {i}");
+        assert!(f.sdc.is_none() || s.sdc.is_some(), "SDC only in the first frame of a super frame ({i})");
+    }
+    // When the late receiver loses the signal, the frames held for it come out at once
+    // and one super frame has no new SDC block: a modulator repeats the one before.
+    let blocks = |frames: &[MdiFrame]| frames.iter().filter(|f| f.sdc.is_some()).count();
+    assert!(blocks(&got) + 2 >= blocks(&sent[first..first + got.len()]), "{} SDC blocks", blocks(&got));
+}

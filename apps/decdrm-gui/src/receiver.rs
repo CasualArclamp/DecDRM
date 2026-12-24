@@ -312,6 +312,21 @@ impl RxSession {
         }
     }
 
+    /// Record the multiplex as MDI to `path` (see [`Command::StartMdiRecording`]); the
+    /// snapshot's `mdi_recording` follows it.
+    pub fn start_mdi_recording(&self, path: PathBuf) {
+        if let Some(e) = &self.engine {
+            e.command(Command::StartMdiRecording(path));
+        }
+    }
+
+    /// End the MDI recording, completing its file.
+    pub fn stop_mdi_recording(&self) {
+        if let Some(e) = &self.engine {
+            e.command(Command::StopMdiRecording);
+        }
+    }
+
     /// The RF monitor: play the receiver's input instead of the decoded audio (see
     /// [`Command::SetMonitor`]); the snapshot's `audio.monitor` follows it.
     pub fn set_monitor(&self, on: bool) {
