@@ -392,7 +392,7 @@ fn every_problem_is_reported() {
     let p = problems(text);
     for needle in [
         "only defined with occupancy 3 or 5",
-        "set `file` and/or `device`",
+        "set `file`, `device` and/or `mdi`",
         "not an ISO 8601 time",
         "longer than 16 characters",
         "does not fit in 24 bits",
