@@ -56,6 +56,10 @@ const ACQ_POWER_JUMP: Real = 10.0;
 const ACQ_POWER_JUMP_S: Real = 0.05;
 /// Consecutive bad FACs (while locked) before restarting acquisition.
 const MAX_BAD_FACS_LOCKED: usize = 10;
+/// Consecutive bad FACs while tracking, i.e. before two good ones in a row have
+/// confirmed the lock, before timing and frame sync are acquired again. The one good FAC
+/// that led here may have been a chance CRC match, or samples were lost right after it.
+const MAX_BAD_FACS_TRACKING: usize = 3;
 /// Timing-loss detection from the cyclic-prefix correlation (a timing jump, e.g.
 /// samples lost or inserted by a network stream, makes it collapse while the input
 /// power stays; a fade lowers both). Averaging lengths in symbols:
@@ -738,6 +742,11 @@ impl Receiver {
     fn on_bad_fac(&mut self) {
         self.good_facs = 0;
         self.bad_facs += 1;
+        if self.state == RxState::Tracking && self.bad_facs >= MAX_BAD_FACS_TRACKING {
+            self.resync();
+            self.events.push(ReceiverEvent::Resynchronising);
+            return;
+        }
         if self.state != RxState::Locked {
             return;
         }

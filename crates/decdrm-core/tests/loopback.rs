@@ -971,3 +971,45 @@ fn acquisition_dropped_when_a_signal_appears() {
     assert!(found.iter().any(|&(t, dc)| t > onset && (dc - 12000.0).abs() < 10.0), "{summary}");
     assert!(first_fac.is_some_and(|t| t < onset + 3.2), "{summary}");
 }
+
+/// Samples lost right after the first FAC (a network or USB stream that stutters at the
+/// start). The receiver was then tracking, and nothing but a good FAC could take it out
+/// of that state: with the frame sync in the wrong place it stayed there for good, on a
+/// perfect signal (seen live, 2026-12). Bad FACs while tracking now acquire again.
+#[test]
+fn samples_lost_after_first_fac() {
+    let fs = Real::from(SAMPLE_RATE);
+    for lost in [640usize, 5000, 12000] {
+        let mut rx = receiver_for(Link::Iq(0.0));
+        let mut rng = Rng::new(21);
+        let mut tx = Transmitter::new(TxConfig::default()).expect("valid transmitter configuration");
+        let mut out_stage = output_for(tx.layout(), Link::Iq(0.0));
+        let cap = tx.msc_capacity();
+        let (mut pcm, mut skip, mut pushed) = (Vec::new(), None::<usize>, 0usize);
+        let mut facs: Vec<Real> = Vec::new();
+        for _ in 0..30 {
+            let fac = test_fac(&mut rng);
+            let msc = rng.bits(cap.total_bits());
+            let sdc = (tx.frame_index() == 0).then(|| rng.bytes(tx.sdc_capacity_bytes()));
+            let baseband = tx.transmit_frame(&fac, &msc, sdc.as_deref()).expect("transmit");
+            pcm.clear();
+            out_stage.process(&baseband, &mut pcm);
+            // Interleaved I/Q
+            for chunk in pcm.chunks(2 * 64) {
+                if let Some(left) = skip.as_mut().filter(|left| **left > 0) {
+                    *left = left.saturating_sub(64);
+                    continue;
+                }
+                pushed += chunk.len() / 2;
+                for ev in rx.push(chunk) {
+                    if matches!(ev, ReceiverEvent::Fac(_)) {
+                        facs.push(pushed as Real / fs);
+                        skip.get_or_insert(lost);
+                    }
+                }
+            }
+        }
+        println!("{lost} samples lost: {} FACs, {:?}", facs.len(), &facs[..facs.len().min(3)]);
+        assert!(facs.len() > 12 && facs[1] - facs[0] < 4.0, "{lost} samples lost: FACs at {facs:?}");
+    }
+}
