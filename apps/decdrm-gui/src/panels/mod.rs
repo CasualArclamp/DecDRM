@@ -2,6 +2,7 @@
 //! what the user asked for (or mutate settings directly); they hold no receiver
 //! logic of their own.
 
+pub mod about;
 pub mod broadcast;
 pub mod data_info;
 pub mod diversity;

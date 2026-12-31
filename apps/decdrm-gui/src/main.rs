@@ -101,6 +101,9 @@ pub struct Args {
     /// Open the "Find a KiwiSDR" window at start (for documentation screenshots).
     #[arg(long)]
     pub find_kiwi: bool,
+    /// Open the About window at start (for documentation screenshots).
+    #[arg(long)]
+    pub about: bool,
     /// Initial window size in points, e.g. `1280x1400` (for documentation screenshots).
     #[arg(long, value_name = "WxH", value_parser = parse_size)]
     pub window_size: Option<(f32, f32)>,
