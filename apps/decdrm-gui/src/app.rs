@@ -118,6 +118,8 @@ pub struct DecDrmApp {
     last_save: Instant,
     /// Transient message under the source bar (e.g. why Start did nothing).
     notice: Option<String>,
+    /// The About window is open.
+    about: bool,
 }
 
 impl DecDrmApp {
@@ -190,6 +192,7 @@ impl DecDrmApp {
             fonts: crate::fonts::FontFallbacks::default(),
             last_save: now,
             notice: None,
+            about: args.about,
         };
         if args.find_kiwi {
             app.kiwi_list.open_window();
@@ -294,6 +297,7 @@ impl DecDrmApp {
             ui.selectable_value(&mut self.settings.page, Page::Receiver, rx_label);
             ui.selectable_value(&mut self.settings.page, Page::Transmitter, tx_label);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.toggle_value(&mut self.about, "About");
                 egui::ComboBox::from_id_salt("theme")
                     .selected_text(self.settings.theme.label())
                     .show_ui(ui, |ui| {
@@ -511,6 +515,7 @@ impl eframe::App for DecDrmApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.automation.handle_screenshot(ui.ctx());
         egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
+        panels::about::window(ui.ctx(), &mut self.about);
         match self.settings.page {
             Page::Receiver => self.receiver_page(ui),
             Page::Transmitter => self.tx_page.show(
