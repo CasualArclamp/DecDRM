@@ -137,11 +137,11 @@ tunes the receiver and decodes its I/Q. A virtual audio cable is not necessary.
 
 ![The Local SDR source: the HF bar, the IF display with the DRM signal, and the receiver panel](images/local-sdr.png)
 
-*A DRM recording in the simulated test band of 64 MS/s.*
+*A DRM recording in the simulated test band of 2.048 MS/s.*
 
 | Receiver | `--radio` | Tested |
 |---|---|---|
-| RTL-SDR | `rtlsdr` | Blog V4: opens and shows the band |
+| RTL-SDR | `rtlsdr` | Blog V4: live audio from CNR-1 |
 | RX-888 | `rx888` | no |
 | Airspy HF+ | `airspyhf` | no |
 | Airspy R2, Mini | `airspy` | no |
@@ -982,6 +982,10 @@ Things to know:
 transmitter numbers its frames wrongly (one on 1557 kHz marks every frame as the last of
 its super frame). DecDRM then counts the frames itself and finds where each super frame
 starts from the SDC; SDC and MSC decode a few seconds later as usual.
+
+**The audio is good, but a data service shows nothing.** Some stations announce a data
+service and send only zeros in it. The log then says "the station sends an empty data
+stream". DecDRM does not count these packets as errors.
 
 **Audio drops out or stutters in live use.**
 - Check the log for resynchronisations, which come from network gaps in the SDR

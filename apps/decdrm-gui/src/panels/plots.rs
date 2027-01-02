@@ -437,7 +437,8 @@ pub(super) fn constellation(
 ) {
     ui.vertical(|ui| {
         ui.label(format!("{name} ({} cells)", points.len()));
-        let radius = if points.len() > 3000 { 1.0 } else { 1.6 };
+        // Dots of about 1 pixel keep the grid of a high-order QAM visible.
+        let radius = 0.6;
         base_plot(&format!("constellation_{name}"))
             .width(side)
             .height(side)

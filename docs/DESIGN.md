@@ -807,8 +807,12 @@ symbol lengths are 1152/1024/704/448 samples for modes A/B/C/D.
       1:1 with the physical pixels.
       *Verified:* two I/Q recordings in the simulated band at 2.048 and 64 MS/s lock as
       in a direct decode, with no bad FAC block. A test of the engine tunes from a
-      frequency 20 kHz away. Tests of the mouse. An RTL-SDR Blog V4 opens and shows HF.
-      *Not verified:* audio from a live DRM station, and each other receiver.
+      frequency 20 kHz away. Tests of the mouse. An RTL-SDR Blog V4 received
+      CNR-1 on 17700 kHz (mode A, 10 kHz, 18 dB SNR): 597 audio frames, none bad in 80 s.
+      *Not verified:* each other receiver.
+      *Empty data streams:* that station announces a slideshow and sends only zeros.
+      `PacketStats::packets_empty` counts such packets apart from the CRC errors, so the
+      MSC light stays green.
 
 ## Conventions
 

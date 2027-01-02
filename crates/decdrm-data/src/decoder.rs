@@ -89,6 +89,8 @@ pub struct DataStats {
     pub packets_ok: u64,
     /// Packets with a bad CRC.
     pub packets_crc_error: u64,
+    /// Packets of zeros only: the station sends nothing.
+    pub packets_empty: u64,
     /// Padding packets on this service's packet id.
     pub padding_packets: u64,
     /// Continuity index jumps on this service's packet id.
@@ -255,6 +257,7 @@ impl DataDecoder {
             let own = &ps.per_id[usize::from(self.cfg.packet_id & 3)];
             self.stats.packets_ok = ps.packets_ok;
             self.stats.packets_crc_error = ps.packets_crc_error + ps.packets_malformed;
+            self.stats.packets_empty = ps.packets_empty;
             self.stats.padding_packets = own.padding_packets;
             self.stats.continuity_errors = own.continuity_errors;
             self.stats.data_units = own.data_units;
@@ -397,6 +400,20 @@ mod tests {
         );
         let ev = dec.push_frame_with_hint(&[4, 5], false);
         assert!(matches!(ev.as_slice(), [DataEvent::Stats(s)] if s.frames_flagged_bad == 1));
+    }
+
+    #[test]
+    fn a_stream_of_zeros_is_empty_and_not_bad() {
+        let mut dec = DataDecoder::new(cfg(UserApplication::SlideShow));
+        let len = dec.demux.as_ref().unwrap().packet_len();
+        dec.push_frame(&vec![0; 2 * len]);
+        let st = dec.stats();
+        assert_eq!((st.packets_empty, st.packets_crc_error, st.last_frame_packets_bad), (2, 0, 0));
+        // One wrong bit is a reception error.
+        let mut frame = vec![0; len];
+        frame[1] = 1;
+        dec.push_frame(&frame);
+        assert_eq!((dec.stats().packets_empty, dec.stats().last_frame_packets_bad), (2, 1));
     }
 
     #[test]

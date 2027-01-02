@@ -112,6 +112,9 @@ pub fn show(ui: &mut Ui, data: &DataServices, settings: &mut Settings, running: 
                                     st.packets_ok, st.packets_crc_error
                                 ),
                             );
+                            if st.packets_empty > 0 {
+                                row("Empty packets", format!("{} (the station sends only zeros)", st.packets_empty));
+                            }
                             row(
                                 "Data units",
                                 format!("{} ok / {} lost", st.data_units, st.data_units_dropped),
