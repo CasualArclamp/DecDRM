@@ -26,6 +26,7 @@ use crate::waterfall::Waterfall;
 use crate::website::{SiteFiles, SiteStore, default_sites_dir};
 use decdrm_data::DataEvent;
 use decdrm_engine::decdrm_kiwi::KiwiAddress;
+use decdrm_engine::radio::RadioLink;
 use decdrm_engine::{Command, Engine, EngineConfig, EngineEvent, InputSpec, ServiceView, Snapshot};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -144,6 +145,8 @@ pub struct RxSession {
     pub source_label: String,
     /// The KiwiSDR the running engine receives from (it can be retuned).
     kiwi: Option<KiwiAddress>,
+    /// The local SDR of the running engine.
+    radio: Option<RadioLink>,
     /// The running engine shows an RSCI receiver it can retune by RCI.
     rci_tunable: bool,
     /// Live sound-card input (slideshow trigger times use the wall clock).
@@ -175,6 +178,7 @@ impl Default for RxSession {
             texts: VecDeque::new(),
             source_label: String::new(),
             kiwi: None,
+            radio: None,
             rci_tunable: false,
             live: false,
             smooth_sent: None,
@@ -204,6 +208,10 @@ impl RxSession {
                 InputSpec::Kiwi(k) => Some(k.address.clone()),
                 _ => None,
             },
+            _ => None,
+        };
+        self.radio = match &cfg.input {
+            InputSpec::Radio(r) => Some(r.link.clone()),
             _ => None,
         };
         self.rci_tunable = matches!(&cfg.input, InputSpec::Mdi(m) if m.rci.is_some());
@@ -237,15 +245,26 @@ impl RxSession {
         self.kiwi.as_ref().filter(|_| self.engine.is_some() && !self.stopping)
     }
 
+    /// The local SDR of the running engine.
+    pub fn radio(&self) -> Option<&RadioLink> {
+        self.radio.as_ref().filter(|_| self.engine.is_some() && !self.stopping)
+    }
+
+    /// The local SDR moved to another station by itself (with its band).
+    pub fn radio_moved(&mut self, label: String) {
+        self.clear_views();
+        self.source_label = label;
+    }
+
     /// The frequency the running KiwiSDR is tuned to, kHz.
     pub fn kiwi_freq_khz(&self) -> Option<f64> {
         self.kiwi()?;
         self.snap.input.kiwi.as_ref().map(|k| k.freq_khz)
     }
 
-    /// The running engine can be retuned: a KiwiSDR, or an RSCI receiver by RCI.
+    /// The running engine can be retuned: a KiwiSDR, a local SDR, or an RSCI receiver by RCI.
     pub fn tunable(&self) -> bool {
-        self.kiwi().is_some() || (self.rci_tunable && self.engine.is_some() && !self.stopping)
+        self.kiwi().is_some() || self.radio().is_some() || (self.rci_tunable && self.engine.is_some() && !self.stopping)
     }
 
     /// The frequency the running input is tuned to, kHz (an RSCI receiver's as it
@@ -253,6 +272,9 @@ impl RxSession {
     pub fn tuned_freq_khz(&self) -> Option<f64> {
         if self.kiwi().is_some() {
             return self.kiwi_freq_khz();
+        }
+        if let Some(r) = self.radio() {
+            return Some(r.dial_hz() / 1000.0);
         }
         let f = self.snap.input.mdi.as_ref()?.rsci.frequency_hz?;
         Some(f64::from(f) / 1000.0)
@@ -264,6 +286,9 @@ impl RxSession {
     pub fn tune(&mut self, freq_khz: f64, label: String) {
         let Some(engine) = self.engine.as_ref().filter(|_| self.tunable()) else { return };
         engine.command(Command::Tune(freq_khz));
+        if let Some(r) = self.radio() {
+            r.expect_dial(freq_khz * 1000.0);
+        }
         // Keep the input status (the KiwiSDR's name, S-meter) until the next snapshot.
         let input = std::mem::take(&mut self.snap.input);
         self.clear_views();

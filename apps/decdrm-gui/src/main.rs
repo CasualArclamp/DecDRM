@@ -6,7 +6,7 @@
 //! * [`receiver`] — engine handle, snapshot polling and event dispatch;
 //! * [`transmitter`] — the station on a worker thread, and its snapshots;
 //! * [`indicators`], [`plots`], [`waterfall`], [`history`], [`data`], [`epg`],
-//!   [`website`], [`tx_config`], [`spectrum`], [`schedule`] — view models and helpers
+//!   [`website`], [`tx_config`], [`spectrum`], [`strip`], [`schedule`] — view models and helpers
 //!   (pure logic, unit-tested);
 //! * [`panels`] — drawing code, one module per screen area;
 //! * [`settings`] — the settings remembered between runs.
@@ -16,11 +16,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bands;
 mod data;
 mod diversity;
 mod epg;
 mod fading;
 mod fonts;
+mod freq_display;
 mod history;
 mod indicators;
 mod kiwi_list;
@@ -31,6 +33,7 @@ mod ring_image;
 mod schedule;
 mod settings;
 mod spectrum;
+mod strip;
 mod transmitter;
 mod tx_config;
 mod waterfall;
@@ -57,6 +60,20 @@ pub struct Args {
     /// Treat the input as I/Q with I on the right channel.
     #[arg(long)]
     pub iq_swapped: bool,
+    /// Receive from a local SDR: rtlsdr, rx888, airspyhf, airspy, hackrf, sdrplay,
+    /// rtltcp or sdrpp (and `test`: a simulated band with the recording --radio-file at
+    /// 3826 kHz).
+    #[arg(long, value_name = "RECEIVER", conflicts_with = "file")]
+    pub radio: Option<String>,
+    /// Dial of the local SDR, kHz.
+    #[arg(long, value_name = "KHZ", requires = "radio")]
+    pub khz: Option<f64>,
+    /// Sample rate of the local SDR, MS/s.
+    #[arg(long, value_name = "MSPS", requires = "radio")]
+    pub radio_rate: Option<f64>,
+    /// The recording of the test band.
+    #[arg(long, value_name = "FILE", requires = "radio")]
+    pub radio_file: Option<PathBuf>,
     /// Start receiving right away.
     #[arg(long)]
     pub start: bool,

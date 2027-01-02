@@ -12,6 +12,7 @@ pub mod audio_out;
 pub mod data_store;
 pub mod logger;
 mod mdi_out;
+pub mod radio;
 pub mod session;
 pub mod snapshot;
 pub mod source;
@@ -255,6 +256,10 @@ fn worker(
         if spec.is_iq() {
             rcfg.input = InputFormat::Iq { swap: false };
         }
+        if matches!(spec, InputSpec::Radio(_)) {
+            // The channel is upright, and other stations are in it.
+            (rcfg.flip, rcfg.auto_flip, rcfg.search_hz) = (false, false, Some(radio::SEARCH_HZ));
+        }
         rcfg
     };
     let mut session = match &cfg.input {
@@ -413,15 +418,11 @@ fn worker(
                 }
                 Command::Tune(freq_khz) => {
                     if source.tune(freq_khz) {
-                        session.new_station();
-                        // Nothing of the previous station stays on show.
-                        snap.services = session.service_views();
-                        snap.selected_service = session.selected_service();
-                        snap.text = None;
+                        new_station(&mut session, &mut snap);
                         last_audio_s = None;
                         log(format!("tuning to {freq_khz:.3} kHz"), &mut snap);
                     } else {
-                        log("only a KiwiSDR input or an RSCI receiver with an RCI address can be retuned".into(), &mut snap);
+                        log("only a KiwiSDR, a local SDR or an RSCI receiver with an RCI address can be retuned".into(), &mut snap);
                     }
                 }
             }
@@ -431,6 +432,12 @@ fn worker(
         for line in source.take_log() {
             log(line, &mut snap);
         }
+        if let Some(khz) = source.take_moved() {
+            new_station(&mut session, &mut snap);
+            last_audio_s = None;
+            log(format!("the band moved: tuning to {khz:.3} kHz"), &mut snap);
+        }
+        source.set_passband(signal_edges(session.status()));
         let read = match read {
             Ok(r) => r,
             Err(e) => {
@@ -550,6 +557,22 @@ fn worker(
             }
         }
     }
+}
+
+/// Another frequency: nothing of the previous station stays on show.
+fn new_station(session: &mut Session, snap: &mut Snapshot) {
+    session.new_station();
+    snap.services = session.service_views();
+    snap.selected_service = session.selected_service();
+    snap.text = None;
+}
+
+/// The edges of the DRM signal in the input spectrum, Hz, once a FAC told its width.
+fn signal_edges(s: &decdrm_core::rx::RxStatus) -> Option<(f64, f64)> {
+    let (mode, so) = (s.mode?, s.occupancy?);
+    let (lo, hi) = decdrm_core::params::carrier_range(mode, so)?;
+    let (dc, df) = (s.dc_frequency_hz?, mode.carrier_spacing());
+    Some((dc + f64::from(lo) * df, dc + f64::from(hi) * df))
 }
 
 /// Record the multiplex as MDI to `path`, after ending a recording in progress; the log

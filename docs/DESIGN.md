@@ -14,7 +14,7 @@ and the milestone plan. Keep the milestone checklist current.
 | Receiver performance | Match or beat Dream on weak/fading signals (Wiener channel estimation, soft-decision Viterbi, iterative MLC, sample-rate-offset tracking). |
 | Audio decoding | Behind a Rust codec interface. AAC / HE-AAC v1/v2 and **xHE-AAC** via **FDK-AAC** (vendored, built from source, statically linked). **Opus** (Dream's extension) via libopus. CELP/HVXC: detected and reported as unsupported. **EVS** sent as data by KCBS (6140 kHz): recognised and shown, not decoded. An optional build of the 3GPP reference decoder (feature `evs`, from a user-supplied source zip) was removed on 2026-10-01 so the repository can be public; no 3GPP code goes into DecDRM. |
 | Data services | Text messages, Journaline, MOT Slideshow, EPG, Broadcast Website, TPEG/unknown (raw data saved). Broadcast clock and alternative-frequency (AFS) info from the SDC. |
-| Inputs | Recorded files (WAV/FLAC; real IF or I/Q; any sample rate), live sound card (including a virtual audio cable fed by any web SDR), and KiwiSDRs directly over the network (their I/Q, retunable while connected; added 2026-10-01 at the user's request). No direct SDR drivers. The network clients are the KiwiSDR client and the transmitter's web stream audio input. |
+| Inputs | Recorded files (WAV/FLAC; real IF or I/Q; any sample rate), live sound card (including a virtual audio cable fed by any web SDR), and KiwiSDRs directly over the network (their I/Q, retunable while connected; added 2026-10-01 at the user's request). Since 2027-01-02 also local SDR receivers, at the user's request (before: no direct SDR drivers). The network clients are the KiwiSDR client and the transmitter's web stream audio input. |
 | Outputs | Live audio (with clock-drift compensation) and logs/metrics (CSV/JSON). |
 | Transmitter | Full transmitter: AAC/HE-AAC (FDK encoder), xHE-AAC (libxaac encoder), Opus, plus a neural codec (via candle) as a DecDRM-only extension: **DAC** since 2026-10-02 (EnCodec before; see the milestone *DAC replaces EnCodec*). Carries every data service the receiver decodes. Programme audio from a file, a sound card, a test tone or an internet radio stream (Icecast/SHOUTCAST over HTTP/HTTPS, its titles as text messages). Output to WAV/FLAC file and sound card. Includes a channel simulator (spec channel models) for loopback testing. |
 | UI | Library crates + CLI + desktop GUI (**egui**). The GUI has RX/TX modes like Dream; the transmitter is also scriptable from the CLI with a TOML config. |
@@ -791,6 +791,28 @@ symbol lengths are 1152/1024/704/448 samples for modes A/B/C/D.
       without PFT, a logo through the transmitter and receiver. *Not verified:* a live
       signal with logos (no local recording of CNR-1 has its EPG), and MDI to a
       commercial modulator or Dream.
+- [x] **Local SDR** (2027-01-02): the user selected layout 1 of five mockups (HF bar over
+      the full width, IF display at the left, receiver panel at the right).
+      *Drivers:* `decsig-radio` and `decsig-dsp` of DecSIG, as Git dependencies at a
+      fixed commit, so there is one copy of the drivers. They are GPL-3.0-or-later and
+      need Rust 1.95. *Engine:* `engine::radio` runs the receiver on its own thread. One
+      FFT (`decsig_dsp::wide`) makes the band rows and the 48 kHz I/Q channel.
+      `RadioLink` carries the rows, the controls and the band centre between the GUI and
+      this thread. Tuning is `Command::Tune`, as for a KiwiSDR.
+      *Filter:* the receiver has no channel filter, and a local SDR gives strong
+      neighbours in the 48 kHz. A linear-phase FIR (289 taps) follows the edges of the
+      signal. Its delay does not change, so the timing stays. *Search:*
+      `ReceiverConfig::search_hz` limits the DC search to ±6 kHz round the dial, and the
+      spectrum inversion search is off. *GUI:* `panels::radio` and `strip` (from DecSIG),
+      1:1 with the physical pixels.
+      *Verified:* two I/Q recordings in the simulated band at 2.048 and 64 MS/s lock as
+      in a direct decode, with no bad FAC block. A test of the engine tunes from a
+      frequency 20 kHz away. Tests of the mouse. An RTL-SDR Blog V4 received
+      CNR-1 on 17700 kHz (mode A, 10 kHz, 18 dB SNR): 597 audio frames, none bad in 80 s.
+      *Not verified:* each other receiver.
+      *Empty data streams:* that station announces a slideshow and sends only zeros.
+      `PacketStats::packets_empty` counts such packets apart from the CRC errors, so the
+      MSC light stays green.
 
 ## Conventions
 

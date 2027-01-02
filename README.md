@@ -66,6 +66,11 @@ encoding) and libopus.
   public Kiwis whose owners allow apps, and a double-click in the *Schedule* tab). It
   respects the Kiwis' limits: busy, password or app-limited Kiwis are not retried, and
   sessions the Kiwi ends are not reconnected.
+- Local SDR receivers, with an HF band display and a 48 kHz IF display as in
+  [DecSIG](https://github.com/CasualArclamp/DecSIG): RTL-SDR, RX-888, Airspy HF+,
+  Airspy R2/Mini, HackRF, SDRplay, `rtl_tcp` and SDR++ servers (`decdrm rx --radio
+  rtlsdr --freq KHZ`; in the GUI the *Local SDR* source). See the
+  [user guide](docs/USER_GUIDE.md#from-a-local-sdr).
 - Diversity reception, which Dream lacks: one station through two KiwiSDRs far apart,
   combined cell by cell before decoding (maximum-ratio combining weighted by each one's
   SNR; frames paired by content, so the Kiwis' different network delays and clocks do
@@ -103,7 +108,7 @@ cd DecDRM
 cargo build --release
 ```
 
-Requirements: Rust 1.88 or newer (1.95 for the GUI), a C/C++ compiler (MSVC Build Tools
+Requirements: Rust 1.95 or newer, a C/C++ compiler (MSVC Build Tools
 on Windows, gcc on Linux) and CMake for the vendored codecs, and on Linux the ALSA
 development package (`libasound2-dev`).
 
@@ -133,6 +138,9 @@ decdrm rx --device "CABLE-A Output" --play
 
 # straight from a KiwiSDR on the internet (DecDRM tunes it and takes its I/Q)
 decdrm rx --kiwi kiwisdr.example.org --freq 6140 --play
+
+# from an SDR on this computer
+decdrm rx --radio rtlsdr --freq 6140 --play
 
 # a station whose encoder switches its SBR band (the treble) on and off frame by frame
 decdrm rx --kiwi kiwisdr.example.org --freq 13835 --play --smooth-sbr
@@ -185,6 +193,7 @@ GPL-2.0-or-later (it derives from Dream, which is GPL); the licence text is in
 [`LICENSE`](LICENSE). The vendored libxaac (xHE-AAC
 encoder) is Apache-2.0, which is compatible with GPLv3 but not GPLv2, so binaries that
 include it are distributed under GPL-3.0; its LICENSE and NOTICE must ship with them.
+The SDR drivers come from DecSIG, which is GPL-3.0-or-later.
 The vendored FDK-AAC library has its own licence (see `third_party/fdk-aac/NOTICE`),
 which is generally regarded as incompatible with the GPL: fine for personal use, but
 check before distributing binaries. AAC, xHE-AAC (MPEG-D USAC) and DRM technologies are

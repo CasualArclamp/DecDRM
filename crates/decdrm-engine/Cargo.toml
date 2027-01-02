@@ -21,6 +21,9 @@ decdrm-dac = { path = "../decdrm-dac" }
 decdrm-evs = { path = "../decdrm-evs" }
 decdrm-kiwi = { path = "../decdrm-kiwi" }
 decdrm-mdi = { path = "../decdrm-mdi" }
+# The SDR drivers and the band splitter of DecSIG (same author), for `radio`.
+decsig-radio = { git = "https://github.com/CasualArclamp/DecSIG", rev = "117f575" }
+decsig-dsp = { git = "https://github.com/CasualArclamp/DecSIG", rev = "117f575" }
 crossbeam-channel = "0.5"
 anyhow.workspace = true
 tracing.workspace = true

@@ -1,4 +1,4 @@
-//! Source bar: recording, sound card, KiwiSDR or MDI/RSCI, input format, spectrum
+//! Source bar: recording, sound card, KiwiSDR, local SDR or MDI/RSCI, input format, spectrum
 //! options, audio output and the Start / Stop / Restart buttons; the ⚙ menu holds the
 //! remote control (RCI).
 
@@ -16,6 +16,8 @@ pub enum SourceAction {
     FindKiwi,
     /// Retune the running KiwiSDR (or RSCI receiver) to the frequency in the bar.
     Tune,
+    /// The digits of the local SDR changed.
+    Digits,
 }
 
 /// File name extensions of MDI/RSCI recordings for the Open dialog (Dream writes
@@ -80,7 +82,7 @@ fn enabled<R>(ui: &mut Ui, on: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Draw the bar. Controls that define the source are locked while the engine runs
 /// (they take effect on the next Start), except the frequency of a running KiwiSDR
-/// (`tunable`), which retunes it.
+/// or local SDR (`tunable`), which retunes it.
 pub fn show(
     ui: &mut Ui,
     settings: &mut Settings,
@@ -97,6 +99,8 @@ pub fn show(
             ui.selectable_value(&mut settings.source, SourceKind::Device, "Sound card");
             ui.selectable_value(&mut settings.source, SourceKind::Kiwi, "KiwiSDR")
                 .on_hover_text("Receive from a KiwiSDR on the internet: DecDRM tunes it and takes its I/Q.");
+            ui.selectable_value(&mut settings.source, SourceKind::Radio, "Local SDR")
+                .on_hover_text("Receive from an SDR on this computer, or from an rtl_tcp or SDR++ server.");
             ui.selectable_value(&mut settings.source, SourceKind::Mdi, "MDI/RSCI").on_hover_text(
                 "A DRM multiplex decoded elsewhere, over UDP: MDI from a content server, or RSCI from a receiver \
                  (Dream, a monitoring receiver) with its status. No radio part: the services are decoded straight away.",
@@ -107,6 +111,14 @@ pub fn show(
             SourceKind::File => enabled(ui, free, |ui| file_picker(ui, settings)),
             SourceKind::Device => enabled(ui, free, |ui| device_picker(ui, settings, devices)),
             SourceKind::Kiwi => action = kiwi_picker(ui, settings, free, tunable),
+            SourceKind::Radio => {
+                let mut hz = settings.radio.freq_khz * 1000.0;
+                let changed = crate::freq_display::show(ui, &mut hz, 10e3, 32e6, 8, 20.0);
+                if changed {
+                    settings.radio.freq_khz = hz / 1000.0;
+                    action = Some(SourceAction::Digits);
+                }
+            }
             SourceKind::Mdi => action = mdi_picker(ui, settings, free, tunable),
         }
         let mdi_file = settings.source == SourceKind::File
@@ -115,13 +127,15 @@ pub fn show(
             ui.separator();
             if settings.source == SourceKind::Kiwi {
                 ui.label(RichText::new("I/Q").weak()).on_hover_text("A KiwiSDR delivers I/Q; the format setting does not apply.");
+            } else if settings.source == SourceKind::Radio {
+                ui.label(RichText::new("I/Q").weak()).on_hover_text("The local SDR gives I/Q: the format setting does not apply.");
             } else if settings.source == SourceKind::Mdi || mdi_file {
                 ui.label(RichText::new("multiplex").weak())
                     .on_hover_text("MDI/RSCI carries the decoded multiplex: no signal format, no spectrum options.");
             } else {
                 format_picker(ui, settings);
             }
-            if settings.source != SourceKind::Mdi && !mdi_file {
+            if !matches!(settings.source, SourceKind::Mdi | SourceKind::Radio) && !mdi_file {
                 ui.checkbox(&mut settings.flip, "Flip").on_hover_text("Mirror the spectrum (e.g. LSB reception).");
                 ui.checkbox(&mut settings.auto_flip, "Auto-flip")
                     .on_hover_text("Also accept spectrally inverted signals during acquisition.");

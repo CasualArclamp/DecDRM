@@ -104,10 +104,15 @@ impl AudioPipeline {
     }
 }
 
+/// Empty packets before the log says that a station sends no data.
+const EMPTY_PACKETS: u64 = 10;
+
 struct DataPipeline {
     short_id: u8,
     app: ApplicationInfo,
     decoder: DataDecoder,
+    /// The log has the message that the station sends nothing in the stream.
+    empty_told: bool,
 }
 
 /// The service-bar caveat for EVS audio in the KCBS framing: its frames follow EVS in
@@ -765,7 +770,7 @@ impl Session {
                 app.stream_id,
                 if app.packet_mode { "packet" } else { "stream" }
             )));
-            kept.push(DataPipeline { short_id, app, decoder: DataDecoder::new(cfg) });
+            kept.push(DataPipeline { short_id, app, decoder: DataDecoder::new(cfg), empty_told: false });
         }
         self.data = kept;
         let data = &self.data;
@@ -869,6 +874,13 @@ impl Session {
                     {
                         good += u64::from(st.last_frame_packets_ok);
                         bad += u64::from(st.last_frame_packets_bad);
+                        if !d.empty_told && st.packets_empty >= EMPTY_PACKETS && st.packets_ok == 0 {
+                            d.empty_told = true;
+                            out.push(SessionEvent::Log(format!(
+                                "service {}: the station sends an empty data stream (only zeros)",
+                                d.short_id
+                            )));
+                        }
                     }
                     // Rust note: `self.evs` and `self.data` are different fields, so
                     // borrowing one mutably while iterating the other is allowed.

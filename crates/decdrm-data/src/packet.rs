@@ -162,6 +162,9 @@ pub struct PacketStats {
     pub packets_ok: u64,
     /// Packets whose CRC was wrong (their packet id is unknown).
     pub packets_crc_error: u64,
+    /// Packets of zeros only: the station sends nothing in the stream. Not CRC errors,
+    /// because bit errors do not make a whole packet of zeros.
+    pub packets_empty: u64,
     /// CRC-good packets with an impossible PPI length byte.
     pub packets_malformed: u64,
     /// Per packet id counters.
@@ -237,6 +240,12 @@ impl PacketDemux {
 
     /// Feed a single packet (`packet.len()` must be the configured packet length).
     pub fn push_packet(&mut self, packet: &[u8]) -> Option<DataUnit> {
+        if packet.len() == self.packet_len && packet.iter().all(|&b| b == 0) {
+            // Zeros never pass the CRC. CNR-1 announces a slideshow and sends this
+            // (17700 kHz, 2027-01-02).
+            self.stats.packets_empty += 1;
+            return None;
+        }
         if packet.len() != self.packet_len || !crc16_check(packet) {
             self.stats.packets_crc_error += 1;
             return None;
