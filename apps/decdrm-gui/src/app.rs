@@ -127,8 +127,7 @@ pub struct DecDrmApp {
     digits_changed: bool,
 }
 
-/// The IF display and the receiver panel beside it have one height.
-fn radio_height(ui: &Ui) -> f32 {
+fn if_height(ui: &Ui) -> f32 {
     (ui.available_height() * 0.36).clamp(165.0, 280.0)
 }
 
@@ -349,7 +348,7 @@ impl DecDrmApp {
     }
 
     fn if_display(&mut self, ui: &mut Ui) {
-        let height = radio_height(ui);
+        let height = if_height(ui);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
         let v = &self.rx.snap.visuals;
         let signal = Signal { band: v.signal_band_hz, dc: v.dc_hz };
@@ -364,11 +363,14 @@ impl DecDrmApp {
         self.retune();
     }
 
+    /// One row: the name, the pages, the source with Start and Stop; at the right the log,
+    /// the options and the About window.
     fn top_bar(&mut self, ui: &mut Ui) {
+        let mut action = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DecDRM").strong().size(16.0));
-            ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).weak().size(12.0));
-            ui.separator();
+            let name = panels::Palette::for_ui(ui).name;
+            ui.label(RichText::new("DecDRM").strong().size(16.0).color(name))
+                .on_hover_text(concat!("DecDRM v", env!("CARGO_PKG_VERSION")));
             // A marker for a page whose engine is running (both may run at once). "▶" is
             // in egui's default fonts; "●" is not.
             let running = |on: bool| if on { " ▶" } else { "" };
@@ -376,39 +378,65 @@ impl DecDrmApp {
             let tx_label = format!("Transmitter{}", running(self.tx.is_running()));
             ui.selectable_value(&mut self.settings.page, Page::Receiver, rx_label);
             ui.selectable_value(&mut self.settings.page, Page::Transmitter, tx_label);
+            let receiver = self.settings.page == Page::Receiver;
+            if receiver {
+                ui.separator();
+                let (running, stopping) = (self.rx.is_running(), self.rx.is_stopping());
+                action = panels::source::bar(ui, &mut self.settings, &mut self.devices, running, stopping);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.toggle_value(&mut self.about, "About");
-                egui::ComboBox::from_id_salt("theme")
-                    .selected_text(self.settings.theme.label())
-                    .show_ui(ui, |ui| {
-                        for t in ThemeChoice::ALL {
-                            ui.selectable_value(&mut self.settings.theme, t, t.label());
-                        }
-                    });
-                if self.settings.page == Page::Receiver {
+                self.options_menu(ui);
+                if receiver {
                     ui.toggle_value(&mut self.settings.show_log, "Log");
                 }
             });
         });
+        if let Some(a) = action {
+            self.handle(a);
+        }
+    }
+
+    /// The ⚙ menu: input options and remote control of the receiver, and the theme.
+    fn options_menu(&mut self, ui: &mut Ui) {
+        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let remote = self.settings.page == Page::Receiver && !self.settings.rci_listen.trim().is_empty();
+        let label = if remote { "⚙ RCI" } else { "⚙" };
+        let (button, _) = egui::containers::menu::MenuButton::new(label).config(config).ui(ui, |ui| self.options(ui));
+        button.on_hover_text("Options: input format, remote control, theme");
+    }
+
+    fn options(&mut self, ui: &mut Ui) {
+        ui.set_max_width(330.0);
+        if self.settings.page == Page::Receiver {
+            let running = self.rx.is_running();
+            panels::source::input_options(ui, &mut self.settings, running);
+            ui.separator();
+            panels::source::remote_options(ui, &mut self.settings, running);
+            ui.separator();
+        }
+        panels::section(ui, "THEME");
+        ui.horizontal(|ui| {
+            for t in ThemeChoice::ALL {
+                ui.selectable_value(&mut self.settings.theme, t, t.label());
+            }
+        });
     }
 
     fn receiver_page(&mut self, ui: &mut Ui) {
-        egui::Panel::top("source_bar").show(ui, |ui| {
-            let action = panels::source::show(
-                ui,
-                &mut self.settings,
-                &mut self.devices,
-                self.rx.is_running(),
-                self.rx.is_stopping(),
-                self.rx.tunable(),
-            );
-            if let Some(n) = &self.notice {
-                ui.colored_label(ui.visuals().warn_fg_color, n);
-            }
-            if let Some(a) = action {
-                self.handle(a);
-            }
-        });
+        let addressed = matches!(self.settings.source, SourceKind::Kiwi | SourceKind::Mdi);
+        if addressed || self.notice.is_some() || self.devices.error.is_some() {
+            egui::Panel::top("source_row").show(ui, |ui| {
+                let (running, tunable) = (self.rx.is_running(), self.rx.tunable());
+                let action = if addressed { panels::source::address_row(ui, &mut self.settings, running, tunable) } else { None };
+                for n in self.notice.iter().chain(&self.devices.error) {
+                    ui.colored_label(ui.visuals().warn_fg_color, n);
+                }
+                if let Some(a) = action {
+                    self.handle(a);
+                }
+            });
+        }
         if self.kiwi_list.open {
             let pick = panels::kiwi_list::show(ui.ctx(), &mut self.kiwi_list, self.settings.kiwi.freq_khz, &self.settings.kiwi.address);
             match pick {
@@ -428,7 +456,6 @@ impl DecDrmApp {
                 None => {}
             }
         }
-        egui::Panel::top("status_strip").show(ui, |ui| panels::status_strip::show(ui, &self.rx));
         if self.settings.show_log {
             egui::Panel::bottom("log")
                 .resizable(true)
@@ -446,16 +473,21 @@ impl DecDrmApp {
             .default_size(420.0)
             .min_size(300.0)
             .show(ui, |ui| {
+                ui.add_space(2.0);
+                let khz = match self.settings.source {
+                    SourceKind::Radio => Some(self.settings.radio.freq_khz),
+                    _ => self.rx.tuned_freq_khz(),
+                };
+                panels::signal_card::show(ui, &self.rx, khz);
+                ui.separator();
                 if radio {
                     self.radio_panel(ui);
-                    // Less space is left for the services: they scroll.
-                    egui::ScrollArea::vertical().id_salt("side_scroll").auto_shrink(false).show(ui, |ui| {
-                        let size = egui::vec2(ui.available_width(), ui.clip_rect().height().max(620.0));
-                        ui.allocate_ui(size, |ui| self.side_panel(ui));
-                    });
-                } else {
-                    self.side_panel(ui);
                 }
+                // Less space is left for the services: they scroll.
+                egui::ScrollArea::vertical().id_salt("side_scroll").auto_shrink(false).show(ui, |ui| {
+                    let size = egui::vec2(ui.available_width(), ui.clip_rect().height().max(520.0));
+                    ui.allocate_ui(size, |ui| self.side_panel(ui));
+                });
             });
         egui::CentralPanel::default().show(ui, |ui| {
             if radio {
@@ -472,6 +504,7 @@ impl DecDrmApp {
                 &self.rx.history,
                 self.rx.snap.diversity.as_ref().map(|d| (d, &self.rx.diversity)),
                 radio,
+                self.rx.snap.msc_config.as_ref().and_then(crate::margin::needed_db),
             );
             // The Schedule tab shares the plot area's tab bar.
             if self.settings.plot_tab == PlotTab::Schedule {
@@ -497,7 +530,8 @@ impl DecDrmApp {
 
     /// The receiver panel, over the services.
     fn radio_panel(&mut self, ui: &mut Ui) {
-        let height = radio_height(ui);
+        // Enough for the controls of most receivers; the panel scrolls for the others.
+        let height = (ui.available_height() * 0.3).clamp(110.0, 172.0);
         let running = self.rx.radio().is_some();
         let error = self.rx.snap.error.clone().filter(|_| !running);
         let mut start = false;
@@ -516,6 +550,7 @@ impl DecDrmApp {
         panels::broadcast::clock(ui, self.rx.snap.time.as_ref());
         panels::broadcast::alternative_frequencies(ui, &self.rx.snap.afs);
         let logos = self.logos.for_services(ui.ctx(), &self.rx.data, &self.rx.snap.services);
+        let running = self.rx.is_running();
         let clicked = panels::services::show(
             ui,
             &self.rx,
@@ -523,6 +558,7 @@ impl DecDrmApp {
             &mut self.settings.volume,
             &mut self.settings.record_dir,
             &mut self.settings.smooth_sbr_services,
+            |ui| panels::source::output_row(ui, &mut self.settings.play_audio, &mut self.settings.output_device, &mut self.devices, running),
         );
         // A moved volume slider goes to the running receiver at once.
         if self.applied_volume != Some(self.settings.volume) {

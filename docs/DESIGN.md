@@ -816,6 +816,17 @@ symbol lengths are 1152/1024/704/448 samples for modes A/B/C/D.
       *Progressive slides:* `DataEvent::SlideShowPartial` gives the body up to the first
       gap. The GUI (`partial_image.rs`) decodes a baseline JPEG with two different ends;
       the rows that agree are real. PNG files decode row by row.
+- [x] **Window of V1.0** (layout 1 of five drawings) — one top row, then the HF bar, the IF
+      display and the tabs at the left, and the signal card at the top of the right column.
+      *Signal card* (`panels/signal_card.rs`, the style of DecSAT): lock strip, margin bar
+      and the stages of the decoder. It replaces the two rows of the status strip.
+      *Margin* (`margin.rs`): the SNR of the receiver against a table per modulation and
+      protection level of part B. The ignored test `msc_snr_needed` in `loopback.rs`
+      measures the table: AWGN, mode B, 10 kHz, long interleaving, 19 of 20 multiplex
+      frames without error. 64-QAM at level 1 needs 15.4 dB; ES 201 980 table A.1 gives
+      14.9 dB for an ideal receiver. *Overview:* MSC constellation, SNR per carrier,
+      impulse response and SNR history. *Limit:* the table is for a steady channel, so
+      lost frames also change the colour.
 
 ## Conventions
 

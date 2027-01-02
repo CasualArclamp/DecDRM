@@ -17,9 +17,9 @@ pub mod plots;
 pub mod radio;
 pub mod schedule;
 pub mod services;
+pub mod signal_card;
 pub mod slideshow;
 pub mod source;
-pub mod status_strip;
 pub mod tx_form;
 pub mod tx_page;
 pub mod website;
@@ -46,6 +46,16 @@ pub struct Palette {
     pub guard: Color32,
     pub snr: Color32,
     pub error: Color32,
+    /// The name of the application (only that).
+    pub name: Color32,
+    /// Section headings.
+    pub head: Color32,
+    /// States: the text and the bar of a good, a weak and a lost signal.
+    pub good: Color32,
+    pub weak: Color32,
+    pub bad: Color32,
+    /// Empty part of a bar.
+    pub track: Color32,
 }
 
 impl Palette {
@@ -66,6 +76,12 @@ impl Palette {
                 guard: Color32::from_rgba_unmultiplied(190, 150, 255, 30),
                 snr: Color32::from_rgb(60, 200, 200),
                 error: Color32::from_rgb(255, 110, 100),
+                name: Color32::from_rgb(0xff, 0x8a, 0x80),
+                head: Color32::from_rgb(0xff, 0xb0, 0x28),
+                good: Color32::from_rgb(0x6e, 0xdc, 0x82),
+                weak: Color32::from_rgb(0xff, 0xb0, 0x28),
+                bad: Color32::from_rgb(0xff, 0x52, 0x52),
+                track: Color32::from_gray(0x33),
             }
         } else {
             Self {
@@ -83,6 +99,12 @@ impl Palette {
                 guard: Color32::from_rgba_unmultiplied(110, 60, 190, 30),
                 snr: Color32::from_rgb(0, 130, 130),
                 error: Color32::from_rgb(200, 30, 20),
+                name: Color32::from_rgb(190, 60, 50),
+                head: Color32::from_rgb(170, 95, 0),
+                good: Color32::from_rgb(20, 130, 50),
+                weak: Color32::from_rgb(170, 95, 0),
+                bad: Color32::from_rgb(200, 30, 20),
+                track: Color32::from_gray(205),
             }
         }
     }
@@ -125,6 +147,12 @@ pub fn led(ui: &mut Ui, state: Led, name: &str, help: &str) {
 pub fn value(ui: &mut Ui, name: &str, value: impl Into<String>) -> egui::Response {
     ui.label(RichText::new(name).weak());
     ui.label(RichText::new(value.into()).monospace())
+}
+
+/// Amber section heading in capitals, as in DecSAT.
+pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
+    let color = Palette::for_ui(ui).head;
+    ui.label(RichText::new(text).strong().color(color))
 }
 
 /// Bold section heading.

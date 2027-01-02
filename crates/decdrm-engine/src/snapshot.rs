@@ -4,7 +4,7 @@ use crate::session::MscStats;
 use crate::source::SourceInfo;
 use decdrm_core::fac::ChannelParams;
 use decdrm_core::Cplx;
-use decdrm_core::rx::{CarrierMix, MixRecord, RxState, RxStatus, Visuals};
+use decdrm_core::rx::{CarrierMix, MixRecord, MscConfig, RxState, RxStatus, Visuals};
 use std::collections::VecDeque;
 
 /// Maximum number of log lines kept in the snapshot.
@@ -302,6 +302,8 @@ pub struct Snapshot {
     pub rx: RxStatus,
     /// Channel parameters of the latest FAC (modulations, interleaving, occupancy).
     pub channel: Option<ChannelParams>,
+    /// The coding of the MSC: modulation and protection levels (FAC and SDC).
+    pub msc_config: Option<MscConfig>,
     /// Multiplex frames decoded, and how many passed their content checks.
     pub msc: MscStats,
     pub visuals: Visuals,

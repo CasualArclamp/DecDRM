@@ -34,6 +34,10 @@ Windows). If you cloned without `--recursive`, run `git submodule update --init
 
 ## Receiving
 
+In the GUI, the top row has the source, *Start* and *Stop*. The ⚙ menu has the input format,
+the spectrum flip, *Real time*, the remote control and the theme. The sound output is in
+the *AUDIO* section.
+
 ### From a recording
 
 ```bash
@@ -52,7 +56,7 @@ decdrm-gui recording.flac                      # the same in the GUI (then press
   that off with `--no-auto-flip`, or force it with `--flip`.
 - **Speed:** a file is decoded as fast as possible (about 100× real time).
   `--realtime` paces it to real time, and `--play` plays the audio, which implies real
-  time. The GUI's *Real time* box does the same.
+  time. *Real time* in the GUI's ⚙ menu does the same.
 
 ### From a KiwiSDR, directly
 
@@ -67,7 +71,7 @@ decdrm rx --kiwi "http://kiwi.example:8073/?f=6140iqz10" --duration 600 --out kc
 - **GUI:** choose *KiwiSDR*, enter the Kiwi's address and the frequency in kHz, and
   press *Start*. The address can be `host`, `host:port` (port 8073 if left out) or a
   URL copied from the browser, whose `f=` also sets the frequency; the arrow next to it
-  lists the Kiwis used before. The status strip shows the connection, the Kiwi's
+  lists the Kiwis used before. The signal card shows the connection, the Kiwi's
   S-meter and its name (location, firmware and more on hover); the log shows the
   connection's events.
 - **Changing the frequency while connected:** the frequency box stays live while the
@@ -83,7 +87,7 @@ decdrm rx --kiwi "http://kiwi.example:8073/?f=6140iqz10" --duration 600 --out kc
   other usually does not: far fewer audio dropouts on weak, fading stations. Each Kiwi
   is weighted by its signal-to-noise ratio, so a poor one does no harm; a frame only
   one Kiwi got is decoded from it alone. The Kiwis' different network delays do not
-  matter: frames are matched by their content. The status strip shows both Kiwis and
+  matter: frames are matched by their content. The signal card shows both Kiwis and
   *Diversity* (the share of frames combined; counts, SNRs, weights and which Kiwi is
   ahead on hover), and the MSC constellation shows the combined cells. Command line:
   `decdrm rx --kiwi A --kiwi2 B --freq KHZ`. Retuning tunes both.
@@ -135,7 +139,7 @@ decdrm rx --kiwi "http://kiwi.example:8073/?f=6140iqz10" --duration 600 --out kc
 DecDRM receives from an SDR on your computer, or from an SDR server on the network. It
 tunes the receiver and decodes its I/Q. A virtual audio cable is not necessary.
 
-![The Local SDR source: the HF bar, the IF display with the DRM signal, and the receiver panel](images/local-sdr.png)
+![The Local SDR source: the HF bar, the IF display with the DRM signal, the signal card and the receiver panel](images/local-sdr.png)
 
 *A DRM recording in the simulated test band of 2.048 MS/s.*
 
@@ -155,7 +159,7 @@ The drivers are those of [DecSIG](https://github.com/CasualArclamp/DecSIG).
 **To receive in the GUI:**
 
 1. Close each other program that uses the receiver.
-2. Select *Local SDR* in the source bar.
+2. Select *Local SDR* in the source list of the top row.
 3. Set the frequency with the large digits. Turn the wheel on a digit to change it.
 4. Select the receiver in the *RADIO* panel. A connected receiver is green.
 5. For an RX-888, select its firmware file (`.img`). For a server, enter its address.
@@ -271,7 +275,7 @@ decodes them directly: no radio part, the services are decoded straight away.
 - **PFT** fragments are put back together. With Reed–Solomon protection, packets with
   lost fragments are rebuilt (the hover text of the status counts them).
 - **What shows:** with plain MDI, the services, audio, text and data. With RSCI, also
-  the receiver's status: in the status strip the MER and WMER, Doppler, delay, signal
+  the receiver's status: in the signal card the MER and WMER, Doppler, delay, signal
   strength (dBµV), frequency and the receiver's name, with its profile, GPS fix and
   link counters on hover. Its spectrum shows on the spectrum and waterfall plots (the
   axis is relative to the DRM signal), its impulse response on the impulse response
@@ -298,13 +302,13 @@ take 0.45 MB; the WAV file of the same signal takes 7.7 MB.
 
 ### Remote control (RCI)
 
-The ⚙ menu at the end of the source bar sets a UDP port on which DecDRM accepts RCI
+The ⚙ menu in the top row sets a UDP port on which DecDRM accepts RCI
 commands (TS 102 349, as Dream sends them):
 - `cfre` retunes a KiwiSDR or a local SDR (or an RSCI receiver, by RCI);
 - `cser` selects a service;
 - other commands are logged as not supported.
 
-The status strip's hover text and the log show what arrived. The setting takes effect
+The log shows what arrived. The setting takes effect
 at the next *Start*.
 
 ### Station schedule: what is on the air
@@ -369,33 +373,52 @@ A `[[source]]` named `eibi` or `dream` changes that built-in source, for example
 
 ## Reading the displays
 
-The status LEDs, left to right:
+### The signal card
 
-| LED | Green means |
+*DECODER SIGNAL* is at the top of the right column. It shows the signal from the input to
+the audio.
+
+- **Lock strip:** the robustness mode, the frequency and the bandwidth. Its colour and its
+  word show the state: *SEARCHING*, *TRACKING* (the first FAC is decoded) or *LOCKED*.
+- **Coding:** the modulation of the MSC and its protection. *EEP 1* is equal protection at
+  level 1. *UEP 0+1* has a better protected part at level 0.
+- **Margin:** the SNR of the signal above the SNR that the coding needs.
+- **Bar:** the full bar is 30 dB. Its length is the SNR, and the white mark is the SNR that
+  the coding needs.
+
+| Colour of the margin | Meaning |
 |---|---|
-| Input | the input level is usable: neither silent nor clipping (above −10 dBFS RMS the OFDM peaks start to clip) |
-| Time | a DRM signal was found in the spectrum and the symbol timing acquired |
-| Frame | frame synchronisation from the time-reference pilots |
-| FAC | the Fast Access Channel blocks of the last ~1.3 s passed their CRC |
-| SDC | the Service Description Channel blocks of the last ~2.5 s passed their CRC |
-| MSC | the multiplex frames of the selected service decode |
-| Audio | the selected service's audio frames pass their CRC |
+| Green | 3 dB or more |
+| Amber | less than 3 dB, or some frames are lost |
+| Red | less than 0 dB, or all frames are lost |
 
-Yellow means partly OK, and red means failing.
+The needed SNR is for a steady channel. A signal with strong fading needs several dB more.
+The values are measurements with the receiver of DecDRM, at 95 % good multiplex frames:
 
-- **State:** *Acquisition* (searching), *Tracking* (first FAC decoded, loops
-  tightening), *Locked*.
-- **SNR:** signal-to-noise ratio from the pilots.
-  - Roughly 15 dB is needed for 64-QAM MSC and 9 dB for 16-QAM; fading channels need
-    several dB more.
-- **MER / WMER:** modulation error ratio of the MSC cells, plain and weighted by
-  channel quality. WMER close to MER means the channel is flat.
-- **Doppler:** fading rate. **Delay:** delay spread of the multipath (the impulse
-  response's width).
-  - Mode A copes with little of either and mode D with the most.
-- **SRO:** the input's sample-rate offset being corrected, in Hz at 48 kHz (1 Hz ≈ 21
-  ppm).
-- **DC:** frequency of the DRM signal's centre (DC carrier) in the input.
+| Modulation | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| 16-QAM | 9.2 dB | 11.6 dB | – | – |
+| 64-QAM | 13.9 dB | 15.4 dB | 17.4 dB | 18.9 dB |
+| 64-QAM HMsym | 14.7 dB | 16.0 dB | 18.2 dB | 19.2 dB |
+| 64-QAM HMmix | 14.8 dB | 15.5 dB | 18.2 dB | 18.9 dB |
+
+Each stage of the decoder has a light: green is good, yellow is partly good, red is bad.
+Put the mouse on a row to see its help.
+
+| Stage | Green light | Figures |
+|---|---|---|
+| Signal | the input is not silent and not too strong (above −10 dBFS RMS the peaks start to clip) | the level, and the frequency of the DC carrier |
+| Sync | the symbol timing and the frame synchronisation are found | Doppler (fading rate), delay (delay spread) and SRO |
+| FAC | the blocks of the last 1.3 s passed their CRC | good and failed blocks |
+| SDC | the blocks of the last 2.5 s passed their CRC | the same, and the modulation |
+| MSC | the multiplex frames passed their checks | the same, and the interleaving |
+| MER | as the MSC | the modulation error ratio, plain and weighted by the channel quality |
+| Audio | the audio frames passed their CRC | good and failed frames |
+
+SRO is the sample-rate offset that the receiver corrects, in Hz at 48 kHz. 1 Hz is
+approximately 21 ppm.
+
+### The plot tabs
 
 GUI plot tabs (while receiving they update up to 60 times a second: the channel plots
 with every OFDM symbol, 37.5–60 a second by mode, the spectrum with every FFT, ~23 a
@@ -403,7 +426,7 @@ second):
 
 | Tab | Shows |
 |---|---|
-| Overview | input spectrum with the DRM band and DC carrier; FAC/SDC/MSC constellations |
+| Overview | the MSC constellation, the SNR per carrier, the impulse response and the SNR of the last minutes. The dashed orange line is the SNR that the coding needs. Without a local SDR, the input spectrum is above them |
 | Spectrum, Waterfall | the input spectrum, and its history: a row per FFT, the last 600 (~26 s), so it scrolls as fast as the spectrum updates (the waterfall fits the DRM signal once one is found; *Fit to the DRM signal* below it switches back to the whole band) |
 | Constellations | FAC, SDC and MSC cells against the ideal points: the latest frame's worth (a super frame's for the SDC), moving symbol by symbol |
 | Audio | spectrum of the decoded audio |
@@ -419,7 +442,7 @@ The side panel shows the broadcast clock (with the station's local time when it 
 one), alternative frequencies, the services, the text message, audio details and the
 data services. *Log* at the top shows the receiver's log.
 
-The services appear as four bars, one per Short Id, as in Dream. Each bar shows:
+Each service has a bar with its Short Id, as in Dream. Each bar shows:
 - the label and the bit rate of its audio stream (for a data service, of its data
   streams);
 - tags for:

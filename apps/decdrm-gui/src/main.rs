@@ -26,6 +26,7 @@ mod freq_display;
 mod history;
 mod indicators;
 mod kiwi_list;
+mod margin;
 mod panels;
 mod partial_image;
 mod plots;

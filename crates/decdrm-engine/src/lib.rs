@@ -650,6 +650,7 @@ fn publish(
     snap.seq += 1;
     snap.rx = session.status().clone();
     snap.channel = session.ensemble().channel().copied();
+    snap.msc_config = session.ensemble().msc_config();
     snap.msc = session.msc_stats;
     snap.visuals = session.visuals();
     snap.input.info = source.info().clone();
