@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-cli"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-codecs"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "decdrm-core",
  "decdrm-fdk-sys",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "claxon",
  "num-complex",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-dac"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "candle-core",
  "decdrm-codecs",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-data"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-engine"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -931,18 +931,18 @@ dependencies = [
 
 [[package]]
 name = "decdrm-evs"
-version = "0.8.0"
+version = "1.0.0"
 
 [[package]]
 name = "decdrm-fdk-sys"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "decdrm-gui"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -958,6 +958,7 @@ dependencies = [
  "egui_plot",
  "image",
  "open",
+ "png",
  "quick-xml",
  "rfd",
  "serde",
@@ -969,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-io"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "flacenc",
@@ -983,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-kiwi"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -992,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-mdi"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "decdrm-core",
  "tempfile",
@@ -1001,14 +1002,14 @@ dependencies = [
 
 [[package]]
 name = "decdrm-opus-sys"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "cmake",
 ]
 
 [[package]]
 name = "decdrm-schedule"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1017,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-station"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "decdrm-codecs",
  "decdrm-core",
@@ -1041,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "decdrm-xaac-sys"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "cc",
 ]

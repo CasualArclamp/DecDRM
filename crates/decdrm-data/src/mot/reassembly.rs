@@ -86,6 +86,44 @@ impl Reassembler {
         (self.segments.len(), self.last.map(|l| usize::from(l) + 1))
     }
 
+    /// The start of the entity: segments 0, 1, … up to the first one that is missing.
+    pub fn prefix(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (n, (_, seg)) in self
+            .segments
+            .iter()
+            .enumerate()
+            .take_while(|(n, (number, _))| *n == usize::from(**number))
+        {
+            if self.last.is_some_and(|l| n > usize::from(l)) {
+                break;
+            }
+            out.extend_from_slice(seg);
+        }
+        out
+    }
+
+    /// Which segments are present. The number of segments comes from the last one, else
+    /// from `size` (bytes of the entity, 0: unknown) and the length of the first one.
+    pub fn map(&self, size: usize) -> Vec<bool> {
+        let seen = self
+            .segments
+            .keys()
+            .next_back()
+            .map_or(0, |&n| usize::from(n) + 1);
+        let by_size = self
+            .segments
+            .get(&0)
+            .filter(|s| !s.is_empty())
+            .map_or(0, |s| size.div_ceil(s.len()));
+        let total = self
+            .last
+            .map_or(seen.max(by_size.min(1 << 15)), |l| usize::from(l) + 1);
+        (0..total)
+            .map(|n| self.segments.contains_key(&(n as u16)))
+            .collect()
+    }
+
     /// Concatenate segments 0..=last (only meaningful when complete; segments beyond
     /// the last one are ignored).
     pub fn assemble(&self) -> Vec<u8> {

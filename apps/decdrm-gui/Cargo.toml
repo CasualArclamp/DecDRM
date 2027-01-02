@@ -39,6 +39,8 @@ egui_plot = "0.37.0"
 # Native file dialogs (Win32 on Windows, XDG desktop portal on Linux).
 rfd = "0.17.2"
 # Slideshow images: TS 101 499 only allows JPEG and PNG. PNG also writes screenshots.
+# Rows of a PNG slide that is still on its way (`image` gives only complete files).
+png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 # Settings file.
 serde = { version = "1.0.228", features = ["derive"] }

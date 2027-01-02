@@ -2,6 +2,7 @@
 
 use super::placeholder;
 use crate::data::{DataServices, choose_service};
+use decdrm_data::mot::MotPartial;
 use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions, Ui};
 use std::io::Cursor;
 
@@ -14,6 +15,13 @@ pub const MAX_TEXTURE_SIDE: u32 = 2048;
 /// Decode a JPEG/PNG slide into an egui image. The decoder is given size and memory
 /// limits because the bytes come off the air.
 pub fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
+    let rgba = decode_rgba(bytes)?;
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// The same as an `image` picture.
+pub fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
@@ -26,9 +34,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
     if img.width() > MAX_TEXTURE_SIDE || img.height() > MAX_TEXTURE_SIDE {
         img = img.thumbnail(MAX_TEXTURE_SIDE, MAX_TEXTURE_SIDE);
     }
-    let rgba = img.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+    Ok(img.to_rgba8())
 }
 
 /// Identifies the displayed slide, so it is decoded and uploaded only once.
@@ -48,6 +54,10 @@ pub struct SlideshowView {
     /// Rust note: `TextureHandle` frees the GPU texture when dropped, so replacing it
     /// here is all the cleanup needed.
     texture: Option<(SlideKey, Result<TextureHandle, String>)>,
+    /// The slide on its way: service, transport id, bytes, and what can be drawn of it.
+    partial: Option<((u8, u16, usize), Option<TextureHandle>)>,
+    /// Keep the last complete slide on the screen while the next one arrives.
+    hold: bool,
 }
 
 impl SlideshowView {
@@ -81,40 +91,77 @@ impl SlideshowView {
         };
         let show = &mut service.slideshow;
 
+        // The slide on its way takes the place of the last one while the view is live.
+        // A repeat of a slide that is here already does not.
+        let arriving = show.arriving().cloned();
+        let repeat = show.arriving_is_repeat();
+        if let Some(p) = arriving.as_ref().filter(|_| !repeat) {
+            let key = (id, p.transport_id, p.start.len());
+            if self.partial.as_ref().is_none_or(|(k, _)| *k != key) {
+                let texture = crate::partial_image::decode(&p.start).map(|img| {
+                    ui.ctx()
+                        .load_texture(format!("slide-part-{id}"), img, TextureOptions::LINEAR)
+                });
+                self.partial = Some((key, texture));
+            }
+        } else {
+            self.partial = None;
+        }
+
         // Navigation row.
-        ui.horizontal(|ui| {
-            let index = show.current_index().unwrap_or(0);
-            if ui
-                .add_enabled(index > 0, egui::Button::new("◀"))
-                .on_hover_text("Older slide")
-                .clicked()
-            {
-                show.step_back();
-            }
-            ui.label(RichText::new(format!("{} / {}", index + 1, show.len())).monospace());
-            if ui
-                .add_enabled(index + 1 < show.len(), egui::Button::new("▶"))
-                .on_hover_text("Newer slide")
-                .clicked()
-            {
-                show.step_forward();
-            }
-            if !show.is_live()
-                && ui
-                    .button("Live")
-                    .on_hover_text("Follow new slides again")
+        if !show.is_empty() {
+            ui.horizontal(|ui| {
+                let index = show.current_index().unwrap_or(0);
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("◀"))
+                    .on_hover_text("Older slide")
                     .clicked()
-            {
-                show.live();
-            }
-            if !show.pending().is_empty() {
-                ui.label(RichText::new(format!("{} waiting", show.pending().len())).weak())
-                    .on_hover_text("Slides whose trigger time has not come yet.");
-            }
-        });
+                {
+                    show.step_back();
+                }
+                ui.label(RichText::new(format!("{} / {}", index + 1, show.len())).monospace());
+                if ui
+                    .add_enabled(index + 1 < show.len(), egui::Button::new("▶"))
+                    .on_hover_text("Newer slide")
+                    .clicked()
+                {
+                    show.step_forward();
+                }
+                if !show.is_live()
+                    && ui
+                        .button("Live")
+                        .on_hover_text("Follow new slides again")
+                        .clicked()
+                {
+                    show.live();
+                }
+                if self.partial.is_some() && show.is_live() {
+                    ui.toggle_value(&mut self.hold, "Last slide")
+                        .on_hover_text("Show the last complete slide while the next one arrives.");
+                }
+                if !show.pending().is_empty() {
+                    ui.label(RichText::new(format!("{} waiting", show.pending().len())).weak())
+                        .on_hover_text("Slides whose trigger time has not come yet.");
+                }
+            });
+        }
+        if let Some(p) = &arriving {
+            progress(ui, p, repeat);
+        }
+        if let Some((_, Some(texture))) = self.partial.as_ref().filter(|_| show.is_live() && !(self.hold && !show.is_empty())) {
+            picture(ui, texture);
+            return;
+        }
 
         let Some(slide) = show.current() else {
-            placeholder(ui, "Waiting for the first slide…");
+            placeholder(
+                ui,
+                if arriving.is_some() {
+                    "The picture starts when its first rows arrive…"
+                } else {
+                    "Waiting for the first slide…"
+                },
+            );
             return;
         };
         let key = SlideKey {
@@ -139,15 +186,7 @@ impl SlideshowView {
         let link = slide.click_through_url();
         match &self.texture {
             Some((_, Ok(texture))) => {
-                // Scale to the free space (slides are only 320×240), at most 2×.
-                let avail =
-                    (ui.available_size() - egui::vec2(0.0, 22.0)).max(egui::vec2(32.0, 32.0));
-                ui.add(
-                    egui::Image::new(texture)
-                        .fit_to_exact_size(avail)
-                        .max_size(texture.size_vec2() * 2.0)
-                        .maintain_aspect_ratio(true),
-                );
+                picture(ui, texture);
             }
             Some((_, Err(e))) => {
                 ui.colored_label(
@@ -163,6 +202,68 @@ impl SlideshowView {
                 ui.label(RichText::new(url).weak().italics());
             }
         });
+    }
+}
+
+/// A slide, scaled to the free space (slides are only 320×240), at most 2×.
+fn picture(ui: &mut Ui, texture: &TextureHandle) {
+    let avail = (ui.available_size() - egui::vec2(0.0, 22.0)).max(egui::vec2(32.0, 32.0));
+    ui.add(
+        egui::Image::new(texture)
+            .fit_to_exact_size(avail)
+            .max_size(texture.size_vec2() * 2.0)
+            .maintain_aspect_ratio(true)
+            .bg_fill(ui.visuals().extreme_bg_color),
+    );
+}
+
+/// How much of the slide on its way is here: a bar with its segments in their places.
+fn progress(ui: &mut Ui, p: &MotPartial, repeat: bool) {
+    let size = p
+        .header
+        .as_ref()
+        .map(|h| h.body_size as usize)
+        .filter(|&n| n > 0);
+    let name = p
+        .header
+        .as_ref()
+        .and_then(|h| h.content_name())
+        .unwrap_or_default();
+    let kb = |n: usize| format!("{:.1}", n as f64 / 1e3);
+    let amount = match size {
+        Some(n) => format!(
+            "{} of {} kB, {:.0} %",
+            kb(p.received),
+            kb(n),
+            (100.0 * p.received as f64 / n as f64).min(100.0)
+        ),
+        None => format!("{} kB", kb(p.received)),
+    };
+    let what = if repeat { "Repeat" } else { "Receiving" };
+    ui.add(egui::Label::new(RichText::new(format!("{what}: {name}  {amount}")).weak()).truncate());
+    let (rect, hover) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    hover.on_hover_text(
+        "The parts of the slide that have arrived. The picture stops at the first missing part.",
+    );
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    let here = p.segments.iter().take_while(|s| **s).count();
+    let each = rect.width() / p.segments.len().max(1) as f32;
+    let good = egui::Color32::from_rgb(70, 170, 70);
+    for (i, _) in p.segments.iter().enumerate().filter(|(_, s)| **s) {
+        // Parts after a gap are here, but not in the picture yet.
+        let color = if i < here {
+            good
+        } else {
+            good.gamma_multiply(0.45)
+        };
+        let x = rect.left() + i as f32 * each;
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(x..=x + each, rect.y_range()),
+            0.0,
+            color,
+        );
     }
 }
 

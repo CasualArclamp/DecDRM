@@ -802,6 +802,56 @@ fn robustness_awgn_sweep() {
     run_all("AWGN sweep, 16-QAM prot. 1, long interleaving, real IF", &scenarios, no_check);
 }
 
+/// The SNR each MSC coding needs on a steady channel: the lowest at which 19 of 20
+/// multiplex frames are bit-exact, by the SNR the receiver itself reports. The signal
+/// card of the GUI uses these figures (`margin.rs`).
+#[test]
+#[ignore = "long: SNR sweep over all MSC codings"]
+fn msc_snr_needed() {
+    let mut jobs = Vec::new();
+    for (msc_mode, guesses) in [
+        (MscMode::Qam16Sm, &[8.5, 10.5][..]),
+        (MscMode::Qam64Sm, &[13.5, 15.0, 17.5, 19.5]),
+        (MscMode::Qam64HmSym, &[13.5, 15.0, 17.5, 19.5]),
+        (MscMode::Qam64HmMix, &[13.5, 15.0, 17.5, 19.5]),
+    ] {
+        for (level, guess) in guesses.iter().enumerate() {
+            let protection = MscProtection { part_a: 0, part_b: level, hierarchical: 0 };
+            let tx = TxConfig { msc_mode, protection, ..Default::default() };
+            for step in -5..=6 {
+                let snr = guess + 0.5 * Real::from(step);
+                jobs.push((msc_mode, level, snr, impaired("", tx, Link::Iq(0.0), ChannelConfig::awgn(snr), 32.0)));
+            }
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get() / 2).max(1) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((.., sc)) = jobs.get(i) else { break };
+                    let o = run(sc);
+                    let full = (o.msc_frames - o.msc_incomplete).max(1);
+                    let good = 1.0 - o.msc_complete_wrong as Real / full as Real;
+                    results.lock().unwrap().push((i, good, o.snr_db));
+                }
+            });
+        }
+    });
+    let mut r = results.into_inner().unwrap();
+    r.sort_by_key(|x| x.0);
+    for sweep in r.chunks(12) {
+        let (mode, level, ..) = &jobs[sweep[0].0];
+        print!("{mode:?} level {level}:");
+        for (i, good, snr) in sweep {
+            print!("  {:.1}({}) {:.0}%", jobs[*i].2, fmt_opt(*snr, 1), 100.0 * good);
+        }
+        println!();
+    }
+}
+
 /// The harsher channel models with the robustness modes meant for them.
 #[test]
 #[ignore = "long: fading channels 3-6 with modes B-D"]

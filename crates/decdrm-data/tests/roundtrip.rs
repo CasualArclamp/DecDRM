@@ -137,6 +137,64 @@ fn slideshow_round_trip_with_model() {
 }
 
 #[test]
+fn a_slide_grows_while_it_arrives() {
+    let mut rng = Rng(7);
+    let image = fake_jpeg(&mut rng, 6000);
+    let cfg = DataServiceConfig::packet(UserApplication::SlideShow, 0, 50);
+    let mut feeder = SlideShowFeeder::new();
+    feeder.set_segment_size(300).unwrap();
+    feeder.add_image("a.jpg", image.clone()).unwrap();
+    let mut tx = DataEncoder::new(&cfg, Box::new(feeder)).unwrap();
+    let mut rx = DataDecoder::new(cfg.clone());
+    let mut show = SlideShow::new(8);
+    let (mut before, mut steps) = (0, 0);
+    for ev in run(&mut tx, &mut rx, 60, 400, 0.0, &mut rng) {
+        show.apply(&ev, None);
+        if let DataEvent::SlideShowPartial(p) = &ev {
+            assert!(image.starts_with(&p.start));
+            assert_eq!(p.start.len(), p.received, "no segment is missing");
+            if show.is_empty() {
+                assert!(p.received > before && !show.arriving_is_repeat());
+                // Equal segments, without a gap.
+                let here = p.segments.iter().filter(|s| **s).count();
+                assert!(p.segments[..here].iter().all(|s| *s));
+                assert_eq!(p.segments.len(), image.len().div_ceil(p.received / here));
+                (before, steps) = (p.received, steps + 1);
+            } else {
+                assert!(show.arriving_is_repeat());
+            }
+        }
+    }
+    assert!(
+        steps > 8 && show.len() == 1,
+        "{steps} steps, {} slides",
+        show.len()
+    );
+
+    // A lost data unit leaves a gap: the picture stops there, and the rest is counted.
+    let mut feeder = SlideShowFeeder::new();
+    feeder.set_segment_size(300).unwrap();
+    feeder.add_image("a.jpg", image.clone()).unwrap();
+    let mut rx = DataDecoder::new(cfg);
+    // Unit 0 is the header, so unit 5 is body segment 4.
+    for (i, unit) in (0..12).filter_map(|_| feeder.next_data_unit()).enumerate() {
+        if i != 5 {
+            rx.push_data_unit(&unit);
+        }
+    }
+    let ev = rx.push_frame(&[]);
+    let Some(DataEvent::SlideShowPartial(p)) = ev.first() else {
+        panic!("{ev:?}")
+    };
+    assert_eq!(p.segments.iter().position(|s| !s), Some(4));
+    assert_eq!(
+        p.received / 10,
+        p.start.len() / 4,
+        "10 segments are here, and 4 of them before the gap"
+    );
+}
+
+#[test]
 fn slideshow_survives_packet_errors() {
     let mut rng = Rng(42);
     let img = fake_jpeg(&mut rng, 3000);

@@ -7,7 +7,7 @@
 
 use super::{Palette, placeholder};
 use crate::diversity::DiversityHistory;
-use crate::history::History;
+use crate::history::{History, Metric};
 use crate::plots::{AUDIO_FLOOR_DB, AudioPlot, DB_FLOOR, PlotData, Points, SpectrumPlot};
 use crate::settings::PlotTab;
 use crate::fading::FadingMap;
@@ -15,7 +15,7 @@ use crate::ring_image::RingImage;
 use crate::waterfall::Waterfall;
 use decdrm_core::rx::DelayDoppler;
 use decdrm_core::rx::scatter::FLOOR_DB;
-use eframe::egui::{Color32, RichText, TextureHandle, TextureOptions, Ui};
+use eframe::egui::{Align, Color32, Layout, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use egui_plot::{
     HLine, HoverPosition, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotImage, PlotPoint,
     PlotPoints, Points as Scatter, Span, VLine,
@@ -43,6 +43,8 @@ pub fn show(
     diversity: Option<(&decdrm_engine::DiversityView, &DiversityHistory)>,
     // The IF display above shows the spectrum already.
     if_shown: bool,
+    // The SNR that the coding of the MSC needs, dB.
+    needed_db: Option<f64>,
 ) {
     ui.horizontal_wrapped(|ui| {
         for t in PlotTab::ALL {
@@ -57,7 +59,7 @@ pub fn show(
     let pal = Palette::for_ui(ui);
     let avail = ui.available_size();
     match tab {
-        PlotTab::Overview if !if_shown => overview(ui, data, &pal),
+        PlotTab::Overview => overview(ui, data, history, needed_db, !if_shown, &pal),
         PlotTab::Spectrum => spectrum_plot(
             ui,
             "spectrum",
@@ -69,14 +71,14 @@ pub fn show(
         PlotTab::Waterfall => waterfall_plot(ui, data, waterfall, &mut textures.waterfall, waterfall_fit, &pal, avail.y - 22.0),
         PlotTab::Fading => fading_plot(ui, fading, &mut textures.fading, &pal, avail.y - 22.0),
         PlotTab::DelayDoppler => delay_doppler_plot(ui, data, &mut textures.delay_doppler, &pal, avail.y - 22.0),
-        PlotTab::Overview | PlotTab::Constellations => {
+        PlotTab::Constellations => {
             let side = (avail.x / 3.0 - 8.0).min(avail.y - 24.0).max(80.0);
             constellation_row(ui, data, &pal, side);
         }
         PlotTab::Audio => audio_plot(ui, &data.audio, &pal, avail.y - 22.0),
         PlotTab::Channel => channel(ui, data, &pal),
         PlotTab::Impulse => impulse(ui, data, &pal, avail.y),
-        PlotTab::Snr => snr(ui, data, &pal, avail.y),
+        PlotTab::Snr => snr(ui, data, needed_db, &pal, avail.y),
         PlotTab::Diversity => super::diversity::show(ui, diversity, &data.msc, &data.msc_ideal, &pal),
         PlotTab::History => super::history::show(ui, history, &pal),
         // Not a plot: the application draws it below the tab bar (`panels::schedule`).
@@ -132,20 +134,75 @@ fn audio_plot(ui: &mut Ui, a: &AudioPlot, pal: &Palette, height: f32) {
     );
 }
 
-/// Spectrum on top, the three constellations below.
-fn overview(ui: &mut Ui, data: &PlotData, pal: &Palette) {
+/// The signal at a glance: the MSC constellation, the SNR per carrier, the impulse response
+/// and the SNR of the last minutes. The input spectrum is on top, unless the IF display is
+/// on the screen.
+fn overview(ui: &mut Ui, data: &PlotData, history: &History, needed_db: Option<f64>, spectrum: bool, pal: &Palette) {
+    if spectrum {
+        let height = (ui.available_height() * 0.38).max(120.0);
+        spectrum_plot(ui, "spectrum", "input spectrum", &data.spectrum, pal, height);
+    }
     let avail = ui.available_size();
-    let side = (avail.x / 3.0 - 8.0).min(avail.y * 0.5).max(80.0);
-    let spectrum_height = (avail.y - side - 30.0).max(120.0);
-    spectrum_plot(
-        ui,
-        "spectrum",
-        "input spectrum",
-        &data.spectrum,
-        pal,
-        spectrum_height,
-    );
-    constellation_row(ui, data, pal, side);
+    let gap = 8.0;
+    // A little space at the bottom: a plot that is too high would make the panel grow.
+    let height = (avail.y - 4.0).max(160.0);
+    let side = (height - 20.0).min(avail.x * 0.4).max(80.0);
+    let right = (avail.x - side - gap).max(120.0);
+    let half = (height - gap) / 2.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        constellation(ui, "MSC", &data.msc, &data.msc_ideal, pal.msc, pal.ideal, side);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = gap;
+            cell(ui, right, half, "SNR per carrier", |ui, h| snr(ui, data, needed_db, pal, h));
+            ui.horizontal_top(|ui| {
+                let width = (right - gap) / 2.0;
+                cell(ui, width, half, "Impulse response", |ui, h| impulse(ui, data, pal, h));
+                cell(ui, width, half, "SNR, last minutes", |ui, h| snr_history(ui, history, needed_db, pal, h));
+            });
+        });
+    });
+}
+
+/// A plot with a title, of a fixed size.
+fn cell(ui: &mut Ui, width: f32, height: f32, title: &str, plot: impl FnOnce(&mut Ui, f32)) {
+    ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_size(vec2(width, height));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(title).weak());
+        let h = ui.available_height().max(40.0);
+        plot(ui, h);
+    });
+}
+
+/// The SNR that the coding needs, as a line over the SNR.
+fn needed_line(p: &mut egui_plot::PlotUi<'_>, needed_db: Option<f64>, pal: &Palette) {
+    if let Some(n) = needed_db {
+        p.hline(HLine::new("needed", n).color(pal.marker).width(1.0).style(LineStyle::dashed_dense()));
+    }
+}
+
+/// The SNR of the last minutes, and what the coding needs.
+fn snr_history(ui: &mut Ui, history: &History, needed_db: Option<f64>, pal: &Palette, height: f32) {
+    let curves = history.segments(Metric::Snr);
+    let Some(first) = curves.first().and_then(|c| c.first()).map(|p| p[0]) else {
+        placeholder(ui, "No SNR yet.");
+        return;
+    };
+    let top = curves.iter().flatten().map(|p| p[1]).fold(needed_db.unwrap_or(0.0) + 3.0, f64::max);
+    let top = ((top + 2.0) / 5.0).ceil() * 5.0;
+    base_plot("snr_overview")
+        .height(height)
+        .x_axis_label("time (s)")
+        .y_axis_label("SNR (dB)")
+        .label_formatter(hover_label("s", 0, "dB", 1))
+        .show(ui, |p| {
+            p.set_plot_bounds(PlotBounds::from_min_max([first.min(-10.0), 0.0], [0.0, top]));
+            for c in &curves {
+                p.line(line("SNR", c, pal.snr));
+            }
+            needed_line(p, needed_db, pal);
+        });
 }
 
 /// Common settings of all plots.
@@ -557,7 +614,7 @@ fn impulse(ui: &mut Ui, data: &PlotData, pal: &Palette, height: f32) {
         });
 }
 
-fn snr(ui: &mut Ui, data: &PlotData, pal: &Palette, height: f32) {
+fn snr(ui: &mut Ui, data: &PlotData, needed_db: Option<f64>, pal: &Palette, height: f32) {
     if data.snr.is_empty() {
         placeholder(ui, "No per-carrier SNR yet (needs MSC decoding).");
         return;
@@ -573,6 +630,7 @@ fn snr(ui: &mut Ui, data: &PlotData, pal: &Palette, height: f32) {
         .show(ui, |p| {
             p.set_plot_bounds(PlotBounds::from_min_max([k0, 0.0], [k1, top.max(10.0)]));
             p.line(line("MSC SNR", &data.snr, pal.snr).fill(0.0));
+            needed_line(p, needed_db, pal);
         });
 }
 

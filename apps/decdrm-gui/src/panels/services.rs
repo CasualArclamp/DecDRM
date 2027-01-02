@@ -4,7 +4,7 @@
 //! recording of the audio and of the multiplex (MDI).
 
 use super::meter::HOT;
-use super::{Palette, heading, placeholder};
+use super::{Palette, section, placeholder};
 use crate::indicators::{fmt_error_rate, fmt_time};
 use crate::receiver::RxSession;
 use decdrm_engine::{AudioCodingView, MdiRecordingStatus, RecordingStatus, ServiceView};
@@ -368,12 +368,17 @@ pub fn show(
     volume: &mut f32,
     record_dir: &mut Option<PathBuf>,
     smooth: &mut Vec<u32>,
+    output: impl FnOnce(&mut Ui),
 ) -> Option<u8> {
-    heading(ui, "Services");
+    section(ui, "SERVICES");
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 4.0;
     for short_id in 0..SLOTS {
         let service = rx.snap.services.iter().find(|s| s.short_id == short_id);
+        // A free slot has no row, but the first one shows that nothing is here yet.
+        if service.is_none() && (short_id > 0 || !rx.snap.services.is_empty()) {
+            continue;
+        }
         let selected = service.is_some() && rx.snap.selected_service == Some(short_id);
         if service_bar(ui, short_id, service, logos.get(&short_id), selected) {
             clicked = Some(short_id);
@@ -381,7 +386,7 @@ pub fn show(
     }
 
     ui.add_space(6.0);
-    heading(ui, "Text message");
+    section(ui, "TEXT MESSAGE");
     let current = rx.snap.text.as_deref();
     match current {
         Some(text) => {
@@ -406,7 +411,8 @@ pub fn show(
     }
 
     ui.add_space(6.0);
-    heading(ui, "Audio");
+    section(ui, "AUDIO");
+    output(ui);
     let a = &rx.snap.audio;
     egui::Grid::new("audio_status")
         .num_columns(4)

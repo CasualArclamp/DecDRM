@@ -31,6 +31,18 @@ pub enum SourceKind {
     Mdi,
 }
 
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::File => "Recording",
+            Self::Device => "Sound card",
+            Self::Kiwi => "KiwiSDR",
+            Self::Radio => "Local SDR",
+            Self::Mdi => "MDI/RSCI",
+        }
+    }
+}
+
 /// The local SDR (a `[radio]` table in the file).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
