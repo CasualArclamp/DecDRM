@@ -24,7 +24,7 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Cmd {
-    /// Receive from a recording, a sound card or KiwiSDRs.
+    /// Receive from a recording, a sound card, KiwiSDRs or a local SDR.
     Rx(RxArgs),
     /// Transmit: run the station described by a TOML file.
     Tx(tx::TxArgs),
@@ -57,8 +57,29 @@ struct RxArgs {
     /// so their signals fade independently); the two are combined before decoding.
     #[arg(long, value_name = "ADDRESS", requires = "kiwi")]
     kiwi2: Option<String>,
-    /// Frequency to tune the KiwiSDR to, kHz: the DRM frequency.
-    #[arg(long, value_name = "KHZ", requires = "kiwi")]
+    /// Receive from a local SDR: rtlsdr, rx888, airspyhf, airspy, hackrf, sdrplay,
+    /// rtltcp or sdrpp (and `test`: a simulated band with the I/Q recording
+    /// --radio-file at 3826 kHz). Give the frequency with --freq.
+    #[arg(long, value_name = "RECEIVER", conflicts_with_all = ["file", "device", "default_device", "kiwi"])]
+    radio: Option<String>,
+    /// Sample rate of the local SDR, MS/s (default: the usual one).
+    #[arg(long, value_name = "MSPS", requires = "radio")]
+    radio_rate: Option<f64>,
+    /// host:port of an rtl_tcp or SDR++ server.
+    #[arg(long, value_name = "ADDRESS", requires = "radio")]
+    radio_address: Option<String>,
+    /// The RX-888 firmware image, or the recording of the test band.
+    #[arg(long, value_name = "FILE", requires = "radio")]
+    radio_file: Option<PathBuf>,
+    /// Frequency of an external up-converter, MHz.
+    #[arg(long, value_name = "MHZ", requires = "radio")]
+    converter: Option<f64>,
+    /// Set a control of the local SDR, e.g. gain=30 (repeatable; the controls are listed
+    /// at the start).
+    #[arg(long, value_name = "KEY=VALUE", requires = "radio")]
+    radio_set: Vec<String>,
+    /// Frequency to tune the KiwiSDR or the local SDR to, kHz: the DRM frequency.
+    #[arg(long, value_name = "KHZ")]
     freq: Option<f64>,
     /// Password of a KiwiSDR whose channels need one.
     #[arg(long, value_name = "PASSWORD", requires = "kiwi")]
@@ -184,7 +205,35 @@ fn devices() -> Result<()> {
     Ok(())
 }
 
+/// The local SDR that the options ask for.
+fn radio_input(a: &RxArgs, name: &str) -> Result<InputSpec> {
+    use decdrm_engine::radio::{Model, Options, RadioLink, RadioSpec};
+    let model = Model::parse(name).ok_or_else(|| {
+        let all: Vec<&str> = Model::ALL.iter().map(|m| m.key()).collect();
+        anyhow::anyhow!("no receiver \"{name}\": give one of {}", all.join(", "))
+    })?;
+    let khz = a.freq.ok_or_else(|| anyhow::anyhow!("give the frequency to tune the receiver to with --freq KHZ"))?;
+    let options = Options {
+        model,
+        hz: khz * 1e3,
+        rate: a.radio_rate.unwrap_or(0.0) * 1e6,
+        address: a.radio_address.clone().unwrap_or_default(),
+        file: a.radio_file.clone(),
+        converter: a.converter.unwrap_or(0.0) * 1e6,
+    };
+    let link = RadioLink::default();
+    for s in &a.radio_set {
+        let (k, v) = s.split_once('=').ok_or_else(|| anyhow::anyhow!("--radio-set {s}: give KEY=VALUE"))?;
+        link.set_control(k.trim(), v.trim().parse()?);
+    }
+    Ok(InputSpec::Radio(RadioSpec { options, link }))
+}
+
 fn rx(a: RxArgs) -> Result<()> {
+    if let Some(name) = &a.radio {
+        let input = radio_input(&a, name)?;
+        return receive(a, input);
+    }
     let input = match (&a.file, &a.device, a.default_device, &a.kiwi) {
         (_, _, _, Some(k)) => {
             use decdrm_engine::decdrm_kiwi::{KiwiAddress, KiwiConfig, frequency_from_url};
@@ -211,7 +260,15 @@ fn rx(a: RxArgs) -> Result<()> {
         (Some(p), _, _, None) => InputSpec::File { path: p.clone(), realtime: a.realtime || a.play },
         (None, Some(d), _, None) => InputSpec::Device { name: Some(d.clone()), channels: None },
         (None, None, true, None) => InputSpec::Device { name: None, channels: None },
-        _ => anyhow::bail!("give a file, --device NAME, --default-device or --kiwi ADDRESS"),
+        _ => anyhow::bail!("give a file, --device NAME, --default-device, --kiwi ADDRESS or --radio RECEIVER"),
+    };
+    receive(a, input)
+}
+
+fn receive(a: RxArgs, input: InputSpec) -> Result<()> {
+    let radio = match &input {
+        InputSpec::Radio(r) => Some(r.link.clone()),
+        _ => None,
     };
     let format = match a.format {
         Format::Real => InputFormat::Real(match a.channel {
@@ -246,6 +303,7 @@ fn rx(a: RxArgs) -> Result<()> {
     let started = Instant::now();
     let mut next_status = a.status_every;
     let mut afs_shown: Vec<String> = Vec::new();
+    let mut controls_shown = false;
     let mut stop_sent = false;
     loop {
         if interrupted() && !stop_sent {
@@ -269,6 +327,11 @@ fn rx(a: RxArgs) -> Result<()> {
         if !stop_sent && a.duration.is_some_and(|d| s.input.position_s >= d) {
             engine.command(Command::Stop);
             stop_sent = true;
+        }
+        if let Some(v) = radio.as_ref().filter(|_| !controls_shown).map(|r| r.take()).filter(|v| !v.controls.is_empty()) {
+            controls_shown = true;
+            let list: Vec<String> = v.controls.iter().map(|c| format!("{}={}", c.key, c.value)).collect();
+            println!("controls of {}: {}", v.name, list.join(" "));
         }
         if s.afs != afs_shown {
             for line in &s.afs {

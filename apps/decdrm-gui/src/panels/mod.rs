@@ -14,6 +14,7 @@ pub mod log;
 pub mod logo;
 pub mod meter;
 pub mod plots;
+pub mod radio;
 pub mod schedule;
 pub mod services;
 pub mod slideshow;

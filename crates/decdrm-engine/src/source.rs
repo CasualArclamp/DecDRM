@@ -2,6 +2,7 @@
 //! `f32` frames at the 48 kHz working rate; for diversity reception two of them side
 //! by side. MDI/RSCI input delivers multiplex frames instead ([`Input::Mdi`]).
 
+use crate::radio::{RadioSpec, RadioStream};
 use crate::snapshot::MdiStatus;
 use anyhow::{Context, Result};
 use decdrm_io::{FileReader, InputOptions, InputStream, To48k};
@@ -25,6 +26,8 @@ pub enum InputSpec {
     /// A KiwiSDR on the internet tuned to a DRM frequency: I/Q (I left, Q right) at the
     /// Kiwi's rate, about 12 kHz.
     Kiwi(KiwiConfig),
+    /// A local SDR receiver tuned to a DRM frequency: I/Q at 48 kHz (see `radio`).
+    Radio(RadioSpec),
     /// Diversity reception: the same station from two inputs (two KiwiSDRs far apart,
     /// say), combined before decoding (see `decdrm_core::rx::diversity`).
     Diversity(Box<[InputSpec; 2]>),
@@ -60,7 +63,7 @@ impl InputSpec {
     /// diversity reception: both branches).
     pub fn is_iq(&self) -> bool {
         match self {
-            InputSpec::Kiwi(_) => true,
+            InputSpec::Kiwi(_) | InputSpec::Radio(_) => true,
             InputSpec::Diversity(b) => b.iter().all(InputSpec::is_iq),
             _ => false,
         }
@@ -104,6 +107,10 @@ struct MdiSource {
     log: Vec<String>,
 }
 
+fn radio_name(model: &str, khz: f64) -> String {
+    format!("{model} at {khz:.3} kHz")
+}
+
 /// How long a branch of a diversity input is waited for per read: short, so a slow
 /// or dead branch does not hold up the other.
 const BRANCH_WAIT: Duration = Duration::from_millis(100);
@@ -133,6 +140,7 @@ enum Kind {
     Device(InputStream),
     /// The stream and the address it was opened with (for the name).
     Kiwi(KiwiStream, String),
+    Radio(RadioStream, &'static str),
     /// Diversity reception: two sources, and which of them has ended (and why).
     Pair(Box<[Source; 2]>, [Option<String>; 2]),
     Mdi(Box<MdiSource>),
@@ -215,6 +223,17 @@ impl Source {
                 let kind = Kind::Kiwi(KiwiStream::start(cfg.clone()), cfg.address.to_string());
                 return Ok(Self { kind, to48: None, info, frames_read: 0 });
             }
+            InputSpec::Radio(r) => {
+                let model = r.options.model.name();
+                let info = SourceInfo {
+                    name: radio_name(model, r.options.hz / 1000.0),
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_s: None,
+                    is_file: false,
+                };
+                return Ok(Self { kind: Kind::Radio(RadioStream::start(r), model), to48: None, info, frames_read: 0 });
+            }
         };
         let to48 = To48k::new(info.sample_rate, info.channels).context("creating resampler")?;
         Ok(Self { kind, to48: Some(to48), info, frames_read: 0 })
@@ -276,6 +295,7 @@ impl Source {
         match &mut self.kind {
             Kind::Mdi(m) => std::mem::take(&mut m.log),
             Kind::Kiwi(s, _) => s.take_log(),
+            Kind::Radio(s, _) => s.take_log(),
             Kind::Pair(s, _) => (0..2)
                 .flat_map(|b| {
                     s[b].take_log().into_iter().map(move |l| match l.strip_prefix("KiwiSDR:") {
@@ -323,7 +343,29 @@ impl Source {
                 self.to48 = None;
                 true
             }
+            Kind::Radio(s, model) => {
+                s.tune(freq_khz * 1000.0);
+                self.info.name = radio_name(model, freq_khz);
+                true
+            }
             _ => false,
+        }
+    }
+
+    /// The new dial (kHz) of a local receiver, when a move of its band took it along:
+    /// the samples belong to another station.
+    pub fn take_moved(&mut self) -> Option<f64> {
+        let Kind::Radio(s, model) = &self.kind else { return None };
+        let khz = s.take_moved()? / 1000.0;
+        self.info.name = radio_name(model, khz);
+        Some(khz)
+    }
+
+    /// Filter the channel of a local receiver to the DRM signal (edges in Hz from the
+    /// dial), or not while the signal's width is not known.
+    pub fn set_passband(&self, edges: Option<(f64, f64)>) {
+        if let Kind::Radio(s, _) = &self.kind {
+            s.set_passband(edges);
         }
     }
 
@@ -425,10 +467,21 @@ impl Source {
                 }
                 raw
             }
+            Kind::Radio(s, _) => {
+                let raw = s.read(max_frames, wait).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let rate = s.rate().map_or(48_000, |r| r.round() as u32);
+                if rate != self.info.sample_rate {
+                    self.to48 = Some(To48k::new(rate, 2).context("creating resampler")?);
+                    self.info.sample_rate = rate;
+                }
+                raw
+            }
         };
         self.frames_read += (raw.len() / self.info.channels.max(1)) as u64;
         Ok(Some(match &mut self.to48 {
             Some(c) => c.process(&raw),
+            // A local receiver gives 48 kHz.
+            None if matches!(self.kind, Kind::Radio(..)) => raw,
             None => Vec::new(),
         }))
     }

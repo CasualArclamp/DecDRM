@@ -15,6 +15,7 @@ use crate::kiwi_list::KiwiList;
 use crate::panels::journaline::JournalineView;
 use crate::panels::kiwi_list::KiwiPick;
 use crate::panels::plots::PlotTextures;
+use crate::panels::radio::{RadioPanel, Signal};
 use crate::panels::slideshow::SlideshowView;
 use crate::panels::source::{DeviceLists, SourceAction};
 use crate::panels::tx_page::TxPage;
@@ -106,6 +107,8 @@ pub struct DecDrmApp {
     schedule: ScheduleView,
     /// The "Find a KiwiSDR" window and its list.
     kiwi_list: KiwiList,
+    /// The HF bar, IF display and receiver panel of the local SDR.
+    radio: RadioPanel,
     automation: Automation,
     /// No sound-card output in this run (`--no-audio`): no audio playback and no
     /// transmitting to a sound card, whatever the saved settings say.
@@ -120,6 +123,13 @@ pub struct DecDrmApp {
     notice: Option<String>,
     /// The About window is open.
     about: bool,
+    /// The user changed the dial of the local SDR in this frame.
+    digits_changed: bool,
+}
+
+/// The IF display and the receiver panel beside it have one height.
+fn radio_height(ui: &Ui) -> f32 {
+    (ui.available_height() * 0.36).clamp(165.0, 280.0)
 }
 
 impl DecDrmApp {
@@ -136,6 +146,13 @@ impl DecDrmApp {
         // Command-line overrides.
         if let Some(file) = args.file.clone() {
             settings.open_file(file);
+        }
+        if let Some(key) = args.radio.clone() {
+            settings.source = SourceKind::Radio;
+            settings.radio.receiver = key;
+            settings.radio.rate_msps = args.radio_rate.unwrap_or(0.0);
+            settings.radio.test = args.radio_file.clone();
+            settings.radio.freq_khz = args.khz.unwrap_or(settings.radio.freq_khz);
         }
         if let Some(dir) = args.data_dir.clone() {
             settings.data_dir = Some(dir);
@@ -180,6 +197,7 @@ impl DecDrmApp {
             textures: PlotTextures::default(),
             schedule,
             kiwi_list,
+            radio: RadioPanel::default(),
             automation: Automation {
                 // Up to a day: long enough for a timed recording (`--record`).
                 quit_at: exit_after.map(|s| now + Duration::from_secs_f64(s.clamp(0.0, 86_400.0))),
@@ -193,6 +211,7 @@ impl DecDrmApp {
             last_save: now,
             notice: None,
             about: args.about,
+            digits_changed: false,
         };
         if args.find_kiwi {
             app.kiwi_list.open_window();
@@ -228,6 +247,7 @@ impl DecDrmApp {
                 self.slideshow.clear();
                 self.notice = None;
                 self.rx.start(cfg, self.settings.source_label());
+                self.radio.start(self.rx.radio().cloned());
                 // Log what the schedule has on the frequency being received (typed in
                 // the Schedule tab, or in the recording's file name).
                 if let Some(r) = crate::schedule::reception(&self.settings) {
@@ -248,14 +268,20 @@ impl DecDrmApp {
             SourceAction::Stop => self.rx.stop(),
             SourceAction::Restart => self.rx.restart(),
             SourceAction::FindKiwi => self.kiwi_list.open_window(),
-            SourceAction::Tune => self.tune_kiwi(),
+            SourceAction::Tune => self.retune(),
+            // `logic` tunes when the digits rest.
+            SourceAction::Digits => self.digits_changed = true,
         }
     }
 
-    /// Retune the running KiwiSDR to the frequency in the source bar (another station:
+    /// Retune the running receiver to the frequency in the source bar (another station:
     /// the views start afresh, the connection stays).
-    fn tune_kiwi(&mut self) {
-        let khz = if self.settings.source == SourceKind::Mdi { self.settings.mdi.freq_khz } else { self.settings.kiwi.freq_khz };
+    fn retune(&mut self) {
+        let khz = match self.settings.source {
+            SourceKind::Mdi => self.settings.mdi.freq_khz,
+            SourceKind::Radio => self.settings.radio.freq_khz,
+            _ => self.settings.kiwi.freq_khz,
+        };
         if !khz.is_finite() || khz <= 0.0 || self.rx.tuned_freq_khz().is_some_and(|f| (f - khz).abs() < 1e-6) {
             return;
         }
@@ -278,10 +304,64 @@ impl DecDrmApp {
             self.kiwi_list.open_window();
             self.notice = Some("Choose a KiwiSDR (double-click one to start receiving).".into());
         } else if address.is_some() && self.rx.kiwi() == address.as_ref() {
-            self.tune_kiwi();
+            self.retune();
         } else {
             self.start();
         }
+    }
+
+    /// Receive `khz` (from the Schedule tab) on the local SDR when it is the source, else
+    /// on the KiwiSDR.
+    fn listen(&mut self, khz: f64) {
+        if self.settings.source != SourceKind::Radio {
+            return self.listen_on_kiwi(khz);
+        }
+        self.settings.radio.freq_khz = khz;
+        if self.rx.radio().is_some() { self.retune() } else { self.start() }
+    }
+
+    /// Take the news of the local SDR; the dial in the window and in the receiver agree.
+    fn follow_radio(&mut self, time: f64) {
+        if std::mem::take(&mut self.digits_changed) {
+            self.radio.typed(time);
+        }
+        let dial = self.radio.poll();
+        if self.settings.source != SourceKind::Radio || self.rx.radio().is_none() {
+            return;
+        }
+        if self.radio.settled(time) {
+            self.retune();
+        } else if let Some(khz) = dial.map(|d| d / 1000.0).filter(|d| (d - self.settings.radio.freq_khz).abs() > 1e-6) {
+            // The band took the dial along, or a remote control tuned.
+            self.settings.radio.freq_khz = khz;
+            self.slideshow.clear();
+            self.rx.radio_moved(self.settings.source_label());
+        }
+    }
+
+    /// The HF bar over the full width.
+    fn hf_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, egui::Sense::hover());
+        if let Some(hz) = self.radio.hf_bar(ui, rect, self.settings.radio.freq_khz * 1000.0) {
+            self.dial(hz);
+        }
+    }
+
+    fn if_display(&mut self, ui: &mut Ui) {
+        let height = radio_height(ui);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+        let v = &self.rx.snap.visuals;
+        let signal = Signal { band: v.signal_band_hz, dc: v.dc_hz };
+        if let Some(hz) = self.radio.if_display(ui, rect, signal) {
+            self.dial(hz);
+        }
+    }
+
+    /// A click in the HF bar or the IF display.
+    fn dial(&mut self, hz: f64) {
+        self.settings.radio.freq_khz = hz / 1000.0;
+        self.retune();
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -356,12 +436,31 @@ impl DecDrmApp {
                 .min_size(60.0)
                 .show(ui, |ui| panels::log::show(ui, &mut self.rx.log));
         }
+        let radio = self.settings.source == SourceKind::Radio;
+        if radio {
+            let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(0, 2));
+            egui::Panel::top("hf_bar").resizable(true).default_size(150.0).size_range(90.0..=400.0).frame(frame).show(ui, |ui| self.hf_bar(ui));
+        }
         egui::Panel::right("side")
             .resizable(true)
             .default_size(420.0)
             .min_size(300.0)
-            .show(ui, |ui| self.side_panel(ui));
+            .show(ui, |ui| {
+                if radio {
+                    self.radio_panel(ui);
+                    // Less space is left for the services: they scroll.
+                    egui::ScrollArea::vertical().id_salt("side_scroll").auto_shrink(false).show(ui, |ui| {
+                        let size = egui::vec2(ui.available_width(), ui.clip_rect().height().max(620.0));
+                        ui.allocate_ui(size, |ui| self.side_panel(ui));
+                    });
+                } else {
+                    self.side_panel(ui);
+                }
+            });
         egui::CentralPanel::default().show(ui, |ui| {
+            if radio {
+                self.if_display(ui);
+            }
             panels::plots::show(
                 ui,
                 &mut self.settings.plot_tab,
@@ -372,22 +471,44 @@ impl DecDrmApp {
                 &mut self.settings.waterfall_fit,
                 &self.rx.history,
                 self.rx.snap.diversity.as_ref().map(|d| (d, &self.rx.diversity)),
+                radio,
             );
             // The Schedule tab shares the plot area's tab bar.
             if self.settings.plot_tab == PlotTab::Schedule {
                 let reception = crate::schedule::reception(&self.settings);
+                let target = match self.settings.kiwi.address.trim() {
+                    _ if self.settings.source == SourceKind::Radio => "the local SDR".to_string(),
+                    "" => "a KiwiSDR…".to_string(),
+                    a => format!("the KiwiSDR {a}"),
+                };
                 let listen = panels::schedule::show(
                     ui,
                     &mut self.schedule,
                     &mut self.settings.schedule,
                     reception,
-                    self.settings.kiwi.address.trim(),
+                    &target,
                 );
                 if let Some(khz) = listen {
-                    self.listen_on_kiwi(khz);
+                    self.listen(khz);
                 }
             }
         });
+    }
+
+    /// The receiver panel, over the services.
+    fn radio_panel(&mut self, ui: &mut Ui) {
+        let height = radio_height(ui);
+        let running = self.rx.radio().is_some();
+        let error = self.rx.snap.error.clone().filter(|_| !running);
+        let mut start = false;
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
+            start = self.radio.panel(ui, &mut self.settings.radio, running, error.as_deref());
+        });
+        ui.separator();
+        if start {
+            self.start();
+        }
     }
 
     /// Services, text, audio, then the data-service views filling the rest.
@@ -458,6 +579,7 @@ impl eframe::App for DecDrmApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.rx.poll(now);
+        self.follow_radio(ctx.input(|i| i.time));
         self.rx.sync_smooth_sbr(&self.settings.smooth_sbr_services);
         self.tx.poll(now);
         if self.schedule.poll() {

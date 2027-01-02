@@ -17,7 +17,7 @@ internals.
 
 ## Building
 
-You need Rust 1.88 or newer (1.95 for the GUI), a C/C++ compiler and CMake for the
+You need Rust 1.95 or newer, a C/C++ compiler and CMake for the
 bundled codecs (FDK-AAC, libopus, libxaac). On Windows that means the MSVC Build Tools.
 On Linux you need gcc plus the ALSA development package (`libasound2-dev` on
 Debian/Ubuntu, `alsa-lib-devel` on Fedora).
@@ -130,6 +130,80 @@ decdrm rx --kiwi "http://kiwi.example:8073/?f=6140iqz10" --duration 600 --out kc
 - **Bandwidth:** a Kiwi's I/Q runs at about 12 kHz, enough for DRM channels up to
   10 kHz. 18 and 20 kHz channels need a wider receiver.
 
+### From a local SDR
+
+DecDRM receives from an SDR on your computer, or from an SDR server on the network. It
+tunes the receiver and decodes its I/Q. A virtual audio cable is not necessary.
+
+![The Local SDR source: the HF bar, the IF display with the DRM signal, and the receiver panel](images/local-sdr.png)
+
+*A DRM recording in the simulated test band of 64 MS/s.*
+
+| Receiver | `--radio` | Tested |
+|---|---|---|
+| RTL-SDR | `rtlsdr` | Blog V4: opens and shows the band |
+| RX-888 | `rx888` | no |
+| Airspy HF+ | `airspyhf` | no |
+| Airspy R2, Mini | `airspy` | no |
+| HackRF | `hackrf` | no |
+| SDRplay (needs the SDRplay API) | `sdrplay` | no |
+| `rtl_tcp` server | `rtltcp` | no |
+| SDR++ server | `sdrpp` | no |
+
+The drivers are those of [DecSIG](https://github.com/CasualArclamp/DecSIG).
+
+**To receive in the GUI:**
+
+1. Close each other program that uses the receiver.
+2. Select *Local SDR* in the source bar.
+3. Set the frequency with the large digits. Turn the wheel on a digit to change it.
+4. Select the receiver in the *RADIO* panel. A connected receiver is green.
+5. For an RX-888, select its firmware file (`.img`). For a server, enter its address.
+6. Select *Start*.
+7. Set the gain in the *RADIO* panel. DecDRM saves the value for each receiver.
+
+**The HF bar** shows all of the band that the receiver gives. An RTL-SDR at 2.048 MS/s
+shows approximately 2 MHz. An RX-888 at 64 MS/s shows all of HF. The green box is the
+48 kHz channel of the decoder.
+
+| Mouse in the HF bar | Result |
+|---|---|
+| Click | Tunes to the frequency |
+| Drag with the left button | Tunes when you release the button |
+| Wheel | Zooms |
+| Drag with the right button | Moves the band; the dial stays while it is in the band |
+
+**The IF display** shows the 48 kHz channel. The green lines show the edges of the DRM
+signal. The dashed orange line is its DC carrier, and the dashed white line is the dial.
+Click to tune to a frequency, in steps of 1 kHz. Turn the wheel to zoom.
+
+- **Tuning:** the dial is the DRM frequency, as in the schedules. The decoder looks for
+  the DC carrier in the 6 kHz on each side of the dial.
+- **Filter:** when DecDRM knows the bandwidth of the signal, it removes the stations
+  beside it.
+- **Schedule tab:** double-click a broadcast to receive it on the local SDR.
+- **Up-converter:** enter its frequency in MHz in the *RADIO* panel, and select
+  *Start again*. Keep the DRM frequency on the dial.
+- **Windows:** an RTL-SDR, an Airspy or a HackRF needs the WinUSB driver. Install it
+  with [Zadig](https://zadig.akeo.ie).
+- **Linux:** your user needs the permission to open the USB device (a udev rule).
+
+**On the command line:**
+
+```bash
+decdrm rx --radio rtlsdr --freq 6140 --play
+decdrm rx --radio rtlsdr --freq 6140 --radio-set gain=30 --play
+decdrm rx --radio airspyhf --freq 13835 --duration 600 --out station.wav
+decdrm rx --radio rtltcp --radio-address 192.168.1.20:1234 --freq 6140 --play
+```
+
+`decdrm` prints the controls of the receiver and their values at the start. Use
+`--radio-set KEY=VALUE` to change one. `--radio-rate` sets the sample rate in MS/s, and
+`--converter` sets the frequency of an up-converter in MHz.
+
+`--radio test` is a simulated band. With `--radio-file`, it sends an I/Q recording at
+3826 kHz. Use it to try the displays without a receiver.
+
 ### From a web SDR through a virtual audio cable
 
 For other web SDRs, or a KiwiSDR whose owner admits only its web page, take the SDR's
@@ -226,7 +300,7 @@ take 0.45 MB; the WAV file of the same signal takes 7.7 MB.
 
 The ⚙ menu at the end of the source bar sets a UDP port on which DecDRM accepts RCI
 commands (TS 102 349, as Dream sends them):
-- `cfre` retunes a KiwiSDR (or an RSCI receiver, by RCI);
+- `cfre` retunes a KiwiSDR or a local SDR (or an RSCI receiver, by RCI);
 - `cser` selects a service;
 - other commands are logged as not supported.
 
@@ -887,6 +961,11 @@ Things to know:
 - Check that the SDR's passband covers the whole DRM signal.
 - The *Spectrum* tab should show the flat, roughly 10 kHz wide DRM block. If the block
   is cut off by the SDR's filter, widen the passband or use IQ mode.
+
+**The local SDR does not open.**
+- Close each other program that uses it, for example SDR++ or DecSIG. Only one program
+  can use a receiver at a time.
+- On Windows, "Access is denied" can also show that the WinUSB driver is missing.
 
 **Found, but no FAC (Time and Frame on, FAC red).**
 - The signal is too weak or too distorted. Look at the SNR, the constellations and the

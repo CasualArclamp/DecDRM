@@ -25,8 +25,93 @@ pub enum SourceKind {
     Device,
     /// A KiwiSDR on the internet, tuned by DecDRM (its I/Q).
     Kiwi,
+    /// A local SDR receiver (USB, or an rtl_tcp / SDR++ server).
+    Radio,
     /// MDI or RSCI over UDP (or a recording): a multiplex decoded elsewhere.
     Mdi,
+}
+
+/// The local SDR (a `[radio]` table in the file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadioSettings {
+    /// Key of the receiver (`rtlsdr`, …); empty: the first one that is connected.
+    pub receiver: String,
+    /// Dial, kHz.
+    pub freq_khz: f64,
+    /// Sample rate, MS/s (0: the usual one).
+    pub rate_msps: f64,
+    /// host:port of a server.
+    pub address: String,
+    /// Frequency of an external up-converter, MHz (0: none).
+    pub converter_mhz: f64,
+    /// The RX-888 firmware image.
+    pub firmware: Option<PathBuf>,
+    /// The recording of the test band, for this run only.
+    #[serde(skip)]
+    pub test: Option<PathBuf>,
+    /// The controls that the user changed: `receiver.key` and the value.
+    pub controls: std::collections::BTreeMap<String, f64>,
+}
+
+impl Default for RadioSettings {
+    fn default() -> Self {
+        Self {
+            receiver: String::new(),
+            freq_khz: 6140.0,
+            rate_msps: 0.0,
+            address: String::new(),
+            converter_mhz: 0.0,
+            firmware: None,
+            test: None,
+            controls: Default::default(),
+        }
+    }
+}
+
+impl RadioSettings {
+    pub fn model(&self) -> decdrm_engine::radio::Model {
+        decdrm_engine::radio::Model::parse(&self.receiver).unwrap_or_default()
+    }
+
+    /// Why the receiver cannot start.
+    pub fn missing(&self) -> Option<&'static str> {
+        use decdrm_engine::radio::Model;
+        match self.model() {
+            Model::Rx888 if self.firmware.is_none() => Some("select the firmware file of the RX-888 first"),
+            m if m.network() && self.address.trim().is_empty() => Some("enter the address of the server first"),
+            _ => None,
+        }
+    }
+
+    /// Remember a control of the receiver.
+    pub fn keep(&mut self, key: &str, value: f64) {
+        self.controls.insert(format!("{}.{key}", self.model().key()), value);
+    }
+
+    pub fn input(&self) -> Result<InputSpec, String> {
+        use decdrm_engine::radio::{Model, Options, RadioLink, RadioSpec};
+        if let Some(m) = self.missing() {
+            return Err(m.into());
+        }
+        let model = self.model();
+        let link = RadioLink::default();
+        for (k, v) in &self.controls {
+            if let Some(key) = k.strip_prefix(model.key()).and_then(|k| k.strip_prefix('.')) {
+                link.set_control(key, *v);
+            }
+        }
+        let options = Options {
+            model,
+            hz: self.freq_khz * 1e3,
+            rate: self.rate_msps * 1e6,
+            address: self.address.trim().into(),
+            file: if model == Model::Test { self.test.clone() } else { self.firmware.clone() },
+            // An RX-888 or an Airspy HF+ receives HF directly.
+            converter: if matches!(model, Model::Rx888 | Model::AirspyHf | Model::SdrPp | Model::Test) { 0.0 } else { self.converter_mhz * 1e6 },
+        };
+        Ok(InputSpec::Radio(RadioSpec { options, link }))
+    }
 }
 
 /// The MDI/RSCI source (an `[mdi]` table in the file).
@@ -427,6 +512,8 @@ pub struct Settings {
     pub schedule: crate::schedule::ScheduleSettings,
     /// The KiwiSDR source (a `[kiwi]` table in the file).
     pub kiwi: KiwiSettings,
+    /// The local SDR.
+    pub radio: RadioSettings,
     /// The MDI/RSCI source.
     pub mdi: MdiSourceSettings,
     /// Remote control: listen for RCI commands here (a UDP port, or `address:port`);
@@ -467,6 +554,7 @@ impl Default for Settings {
             tx_duration_s: 60.0,
             schedule: crate::schedule::ScheduleSettings::default(),
             kiwi: KiwiSettings::default(),
+            radio: RadioSettings::default(),
             mdi: MdiSourceSettings::default(),
             rci_listen: String::new(),
         }
@@ -509,6 +597,7 @@ impl Settings {
             },
             // Always I/Q: the engine sets the receiver's format itself.
             SourceKind::Kiwi => self.kiwi.input()?,
+            SourceKind::Radio => self.radio.input()?,
             SourceKind::Mdi => self.mdi.input(self.realtime)?,
         };
         let rci_listen = match self.rci_listen.trim() {
@@ -568,6 +657,7 @@ impl Settings {
                 self.kiwi.freq_khz
             ),
             SourceKind::Kiwi => format!("KiwiSDR {} at {:.1} kHz (I/Q)", self.kiwi.address.trim(), self.kiwi.freq_khz),
+            SourceKind::Radio => format!("{} at {:.1} kHz (I/Q)", self.radio.model().name(), self.radio.freq_khz),
             SourceKind::Mdi => {
                 let rci = if self.mdi.rci.trim().is_empty() { String::new() } else { format!(", RCI to {}", self.mdi.rci.trim()) };
                 format!("MDI/RSCI {}{rci}", self.mdi.origin.trim())
@@ -751,6 +841,7 @@ mod tests {
                 // Not saved.
                 password: String::new(),
             },
+            radio: RadioSettings { receiver: "hackrf".into(), rate_msps: 8.0, ..RadioSettings::default() },
             mdi: MdiSourceSettings { origin: "239.1.2.3:8000".into(), rci: "192.168.1.9:8001".into(), freq_khz: 6030.0 },
             rci_listen: "8002".into(),
         };
@@ -933,5 +1024,19 @@ mod tests {
         let (_, loaded, _) = SettingsStore::load(Some(path.clone()));
         assert_eq!(loaded, s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_local_sdr_keeps_its_controls() {
+        let mut s = Settings { source: SourceKind::Radio, ..Settings::default() };
+        s.radio.receiver = "hackrf".into();
+        s.radio.keep("lna", 24.0);
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.radio.controls.get("hackrf.lna"), Some(&24.0));
+        let Ok(InputSpec::Radio(r)) = back.radio.input() else { panic!("a radio") };
+        assert_eq!((r.options.hz, r.options.model.key()), (6_140_000.0, "hackrf"));
+        s.radio.receiver = "sdrpp".into();
+        assert!(s.engine_config().is_err(), "a server needs an address");
     }
 }

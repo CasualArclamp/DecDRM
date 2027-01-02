@@ -5,9 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# eframe/egui 0.36 and egui_plot 0.37 require Rust 1.95, so the GUI cannot keep the
-# workspace MSRV (1.88) that the library crates and the CLI use.
-rust-version = "1.95"
+rust-version.workspace = true
 
 [[bin]]
 name = "decdrm-gui"

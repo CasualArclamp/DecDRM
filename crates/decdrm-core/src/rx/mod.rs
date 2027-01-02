@@ -107,6 +107,9 @@ pub struct ReceiverConfig {
     /// A branch of diversity reception: hand the equalised MSC cells out per multiplex
     /// frame ([`ReceiverEvent::MscCells`]) for the combiner instead of decoding them.
     pub diversity_branch: bool,
+    /// Search the DC carrier only this far from 0 Hz (I/Q input tuned to the station);
+    /// `None`: in the whole input spectrum.
+    pub search_hz: Option<Real>,
 }
 
 /// The default MSC soft metric: the Huber shape with Dream's amplitude weighting and a
@@ -129,6 +132,7 @@ impl Default for ReceiverConfig {
             msc_iterations: 2,
             metric: MSC_METRIC,
             diversity_branch: false,
+            search_hz: None,
         }
     }
 }
@@ -336,13 +340,23 @@ pub struct Receiver {
     samples_in: u64,
 }
 
+/// The frequency search that `cfg` asks for.
+fn acquisition(real: bool, cfg: &ReceiverConfig) -> FreqAcquisition {
+    let mut a = FreqAcquisition::new(real, cfg.auto_flip);
+    if let Some(hz) = cfg.search_hz {
+        let min_hz = if real { 0.0 } else { -hz };
+        a.set_search_window(freqacq::SearchWindow { min_hz, max_hz: hz });
+    }
+    a
+}
+
 impl Receiver {
     pub fn new(cfg: ReceiverConfig) -> Self {
         let input = InputConverter::new(cfg.input, cfg.channels, cfg.flip);
         let real = input.is_real();
         let mode = RobustnessMode::B;
         Self {
-            acq: Some(FreqAcquisition::new(real, cfg.auto_flip)),
+            acq: Some(acquisition(real, &cfg)),
             acq_power: None,
             loud_samples: 0,
             input,
@@ -437,7 +451,7 @@ impl Receiver {
     /// Restart acquisition from scratch (e.g. after retuning).
     pub fn restart(&mut self) {
         let real = self.input.is_real();
-        self.acq = Some(FreqAcquisition::new(real, self.cfg.auto_flip));
+        self.acq = Some(acquisition(real, &self.cfg));
         self.acq_power = None;
         self.loud_samples = 0;
         self.pending.clear();

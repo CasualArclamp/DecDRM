@@ -41,6 +41,8 @@ pub fn show(
     waterfall_fit: &mut bool,
     history: &History,
     diversity: Option<(&decdrm_engine::DiversityView, &DiversityHistory)>,
+    // The IF display above shows the spectrum already.
+    if_shown: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
         for t in PlotTab::ALL {
@@ -55,7 +57,7 @@ pub fn show(
     let pal = Palette::for_ui(ui);
     let avail = ui.available_size();
     match tab {
-        PlotTab::Overview => overview(ui, data, &pal),
+        PlotTab::Overview if !if_shown => overview(ui, data, &pal),
         PlotTab::Spectrum => spectrum_plot(
             ui,
             "spectrum",
@@ -67,7 +69,7 @@ pub fn show(
         PlotTab::Waterfall => waterfall_plot(ui, data, waterfall, &mut textures.waterfall, waterfall_fit, &pal, avail.y - 22.0),
         PlotTab::Fading => fading_plot(ui, fading, &mut textures.fading, &pal, avail.y - 22.0),
         PlotTab::DelayDoppler => delay_doppler_plot(ui, data, &mut textures.delay_doppler, &pal, avail.y - 22.0),
-        PlotTab::Constellations => {
+        PlotTab::Overview | PlotTab::Constellations => {
             let side = (avail.x / 3.0 - 8.0).min(avail.y - 24.0).max(80.0);
             constellation_row(ui, data, &pal, side);
         }
