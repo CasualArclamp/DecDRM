@@ -7,7 +7,7 @@
 
 use crate::epg;
 use crate::journaline::{JournalineDecoder, JournalineUpdate};
-use crate::mot::{MotDecoder, MotHeader, MotObject, MotOutput, content_type};
+use crate::mot::{MotDecoder, MotHeader, MotObject, MotOutput, MotPartial, content_type};
 use crate::packet::{PacketDemux, PacketStats};
 use crate::{DataServiceConfig, UserApplication};
 
@@ -28,6 +28,9 @@ pub enum DataEvent {
         /// feed the event to [`crate::slideshow::SlideShow`] for trigger handling.
         header: MotHeader,
     },
+    /// A SlideShow image that is still on its way, after each frame that brought more of
+    /// it. The complete image follows as [`DataEvent::SlideShowImage`].
+    SlideShowPartial(Box<MotPartial>),
     /// A Broadcast Website file (gzip transport compression already removed).
     WebsiteFile {
         /// ContentName (a relative path such as `news/index.html`).
@@ -131,6 +134,8 @@ pub struct DataDecoder {
     handler: Handler,
     stats: DataStats,
     last_index: Option<String>,
+    /// The latest [`DataEvent::SlideShowPartial`]: transport id, bytes and header.
+    last_partial: Option<(u16, usize, bool)>,
 }
 
 impl DataDecoder {
@@ -160,6 +165,7 @@ impl DataDecoder {
             handler,
             stats: DataStats::default(),
             last_index: None,
+            last_partial: None,
         }
     }
 
@@ -202,6 +208,7 @@ impl DataDecoder {
             m.reset();
         }
         self.last_index = None;
+        self.last_partial = None;
     }
 
     /// Feed the stream bytes of one multiplex frame.
@@ -238,6 +245,7 @@ impl DataDecoder {
                 events.extend(self.handle_unit(&unit.data));
             }
         }
+        events.extend(self.partial_slide());
         self.refresh_stats();
         events.push(DataEvent::Stats(self.stats.clone()));
         events
@@ -315,6 +323,29 @@ impl DataDecoder {
                 events
             }
         }
+    }
+
+    /// The slide on its way, if there is more of it than at the last call.
+    fn partial_slide(&mut self) -> Option<DataEvent> {
+        if self.app != UserApplication::SlideShow {
+            return None;
+        }
+        let Handler::Mot(mot) = &self.handler else {
+            return None;
+        };
+        // Copy the body only when it is news.
+        let now = mot.arriving().map(|(tid, n)| (tid, n, mot.has_header(tid)));
+        if now == self.last_partial {
+            return None;
+        }
+        self.last_partial = now;
+        mot.partial()
+            .filter(|p| {
+                p.header
+                    .as_ref()
+                    .is_none_or(|h| h.content_type == content_type::IMAGE)
+            })
+            .map(|p| DataEvent::SlideShowPartial(Box::new(p)))
     }
 
     fn object_event(&self, obj: MotObject) -> DataEvent {
@@ -408,12 +439,25 @@ mod tests {
         let len = dec.demux.as_ref().unwrap().packet_len();
         dec.push_frame(&vec![0; 2 * len]);
         let st = dec.stats();
-        assert_eq!((st.packets_empty, st.packets_crc_error, st.last_frame_packets_bad), (2, 0, 0));
+        assert_eq!(
+            (
+                st.packets_empty,
+                st.packets_crc_error,
+                st.last_frame_packets_bad
+            ),
+            (2, 0, 0)
+        );
         // One wrong bit is a reception error.
         let mut frame = vec![0; len];
         frame[1] = 1;
         dec.push_frame(&frame);
-        assert_eq!((dec.stats().packets_empty, dec.stats().last_frame_packets_bad), (2, 1));
+        assert_eq!(
+            (
+                dec.stats().packets_empty,
+                dec.stats().last_frame_packets_bad
+            ),
+            (2, 1)
+        );
     }
 
     #[test]

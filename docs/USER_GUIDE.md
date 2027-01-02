@@ -540,6 +540,19 @@ Its data groups are saved like any unknown data (`--data-dir`).
 | TPEG | counted in *Data info* | `DIR/raw/service<N>_tpeg.bin` |
 | Other applications | counted in *Data info* | `DIR/raw/service<N>_app<XXX>.bin` |
 
+**Slides that are on their way.** The *Slideshow* tab draws a slide from the top down
+while it arrives. The line above the picture gives the file name and the received size.
+
+* A bright green part of the bar is in the picture.
+* A dark green part is here, but a part before it is missing. The picture stops at the
+  first missing part, until the station sends the slide again.
+* *Repeat* shows that the station sends a slide that you have. The complete picture
+  then stays on the screen.
+
+Some JPEG files start with several kilobytes of other data. Their picture starts late.
+Select *Last slide* to see the last complete slide while the next one arrives. Use ◀ to
+see an older slide.
+
 - **Station logos** come from the EPG. The EPG names the image, and the broadcast website
   of the station carries the file. DecDRM shows the logo in the service bar and above the
   programme guide when both are complete. This can take some minutes at a low bit rate.

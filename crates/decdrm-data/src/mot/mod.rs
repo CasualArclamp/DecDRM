@@ -16,7 +16,7 @@ mod encoder;
 mod header;
 mod reassembly;
 
-pub use decoder::{MotDecoder, MotLimits, MotMode, MotOutput, MotStats};
+pub use decoder::{MotDecoder, MotLimits, MotMode, MotOutput, MotPartial, MotStats};
 pub use directory::{DirectoryEntry, MotDirectory, profile};
 pub use encoder::{DEFAULT_SEGMENT_SIZE, MotEncoder, MotEncoderMode};
 pub use header::{MotHeader, MotParam, content_type, param};

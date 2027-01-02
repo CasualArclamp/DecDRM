@@ -958,6 +958,7 @@ dependencies = [
  "egui_plot",
  "image",
  "open",
+ "png",
  "quick-xml",
  "rfd",
  "serde",

@@ -17,7 +17,7 @@
 use crate::decoder::DataEvent;
 use crate::encoder::DataUnitSource;
 use crate::error::{DataError, Result};
-use crate::mot::{MotEncoder, MotHeader, MotObject, content_type};
+use crate::mot::{MotEncoder, MotHeader, MotObject, MotPartial, content_type};
 use crate::time::TriggerTime;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -86,6 +86,8 @@ pub struct SlideShow {
     capacity: usize,
     /// `None` = follow the newest slide; `Some(i)` = the user selected history[i].
     selected: Option<usize>,
+    /// The slide on its way.
+    arriving: Option<MotPartial>,
 }
 
 impl Default for SlideShow {
@@ -102,7 +104,22 @@ impl SlideShow {
             pending: Vec::new(),
             capacity: capacity.max(1),
             selected: None,
+            arriving: None,
         }
+    }
+
+    /// The slide that is on its way, if any.
+    pub fn arriving(&self) -> Option<&MotPartial> {
+        self.arriving.as_ref()
+    }
+
+    /// True if the [`arriving`](Self::arriving) slide is, as far as it goes, one of the
+    /// slides already received: most stations repeat their slides.
+    pub fn arriving_is_repeat(&self) -> bool {
+        self.arriving.as_ref().is_some_and(|p| {
+            let all = self.history.iter().chain(&self.pending);
+            !p.start.is_empty() && all.into_iter().any(|s| s.data.starts_with(&p.start))
+        })
     }
 
     /// Feed a decoder event; [`DataEvent::SlideShowImage`] events are added with
@@ -114,10 +131,17 @@ impl SlideShow {
                 data,
                 header,
                 ..
-            } => self.push(
-                Slide::from_mot(*transport_id, header.clone(), data.clone()),
-                now_unix,
-            ),
+            } => {
+                self.arriving.take_if(|p| p.transport_id == *transport_id);
+                self.push(
+                    Slide::from_mot(*transport_id, header.clone(), data.clone()),
+                    now_unix,
+                )
+            }
+            DataEvent::SlideShowPartial(p) => {
+                self.arriving = Some((**p).clone());
+                false
+            }
             _ => false,
         }
     }
@@ -253,6 +277,7 @@ impl SlideShow {
         self.history.clear();
         self.pending.clear();
         self.selected = None;
+        self.arriving = None;
     }
 }
 

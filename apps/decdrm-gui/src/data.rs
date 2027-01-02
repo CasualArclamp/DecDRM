@@ -50,7 +50,7 @@ impl DataServices {
     pub fn apply(&mut self, short_id: u8, event: &DataEvent, now_unix: Option<i64>) {
         let s = self.services.entry(short_id).or_default();
         match event {
-            DataEvent::SlideShowImage { .. } => {
+            DataEvent::SlideShowImage { .. } | DataEvent::SlideShowPartial(_) => {
                 s.slideshow.apply(event, now_unix);
             }
             DataEvent::WebsiteFile { .. } | DataEvent::WebsiteIndex { .. } => {
@@ -106,9 +106,9 @@ impl DataServices {
     }
 
     /// Short ids of the services that have shown at least one slide (or have one
-    /// pending).
+    /// pending or on its way).
     pub fn slideshow_ids(&self) -> Vec<u8> {
-        self.ids_where(|s| !s.slideshow.is_empty() || !s.slideshow.pending().is_empty())
+        self.ids_where(|s| !s.slideshow.is_empty() || !s.slideshow.pending().is_empty() || s.slideshow.arriving().is_some())
     }
 
     /// Short ids of the services that delivered Journaline pages.

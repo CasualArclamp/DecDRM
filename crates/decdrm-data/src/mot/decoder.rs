@@ -89,6 +89,21 @@ pub enum MotOutput {
     Directory,
 }
 
+/// An object that is still on its way; see [`MotDecoder::partial`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotPartial {
+    /// Transport id.
+    pub transport_id: u16,
+    /// The header, if it has arrived.
+    pub header: Option<MotHeader>,
+    /// Body bytes received, also behind a gap.
+    pub received: usize,
+    /// Which body segments are present (see [`Reassembler::map`]).
+    pub segments: Vec<bool>,
+    /// The body up to the first missing segment.
+    pub start: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 struct ObjState {
     header: Option<MotHeader>,
@@ -126,6 +141,8 @@ pub struct MotDecoder {
     dir_done: bool,
     directory: Option<MotDirectory>,
     clock: u64,
+    /// Transport id of the latest body segment.
+    latest: Option<u16>,
     stats: MotStats,
 }
 
@@ -154,6 +171,7 @@ impl MotDecoder {
             dir_done: false,
             directory: None,
             clock: 0,
+            latest: None,
             stats: MotStats::default(),
         }
     }
@@ -171,6 +189,36 @@ impl MotDecoder {
     /// Counters.
     pub fn stats(&self) -> &MotStats {
         &self.stats
+    }
+
+    /// The object that the latest body segment belongs to, while it is incomplete:
+    /// its transport id and the bytes received.
+    pub fn arriving(&self) -> Option<(u16, usize)> {
+        let tid = self.latest?;
+        let st = self
+            .objects
+            .get(&tid)
+            .filter(|s| !s.delivered && !s.body.is_empty())?;
+        Some((tid, st.body.byte_len()))
+    }
+
+    /// True if the header of object `tid` has arrived.
+    pub fn has_header(&self, tid: u16) -> bool {
+        self.objects.get(&tid).is_some_and(|s| s.header.is_some())
+    }
+
+    /// What is there of the [`arriving`](Self::arriving) object.
+    pub fn partial(&self) -> Option<MotPartial> {
+        let (transport_id, received) = self.arriving()?;
+        let st = self.objects.get(&transport_id)?;
+        let size = st.header.as_ref().map_or(0, |h| h.body_size as usize);
+        Some(MotPartial {
+            transport_id,
+            header: st.header.clone(),
+            received,
+            segments: st.body.map(size),
+            start: st.body.prefix(),
+        })
     }
 
     /// Forget all state (keeps the counters).
@@ -270,6 +318,7 @@ impl MotDecoder {
     }
 
     fn on_body(&mut self, tid: u16, seg: SegmentField, payload: &[u8]) -> Vec<MotOutput> {
+        self.latest = Some(tid);
         if self.mode != MotMode::Directory && self.recent.contains(&tid) {
             return Vec::new();
         }

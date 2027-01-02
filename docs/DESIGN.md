@@ -813,6 +813,9 @@ symbol lengths are 1152/1024/704/448 samples for modes A/B/C/D.
       *Empty data streams:* that station announces a slideshow and sends only zeros.
       `PacketStats::packets_empty` counts such packets apart from the CRC errors, so the
       MSC light stays green.
+      *Progressive slides:* `DataEvent::SlideShowPartial` gives the body up to the first
+      gap. The GUI (`partial_image.rs`) decodes a baseline JPEG with two different ends;
+      the rows that agree are real. PNG files decode row by row.
 
 ## Conventions
 

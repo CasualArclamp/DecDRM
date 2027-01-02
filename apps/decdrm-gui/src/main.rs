@@ -27,6 +27,7 @@ mod history;
 mod indicators;
 mod kiwi_list;
 mod panels;
+mod partial_image;
 mod plots;
 mod receiver;
 mod ring_image;
